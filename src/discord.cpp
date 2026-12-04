@@ -10,7 +10,8 @@ discord_record find_best_discord_brute_force(const NumericVector& series, int w_
   int best_so_far_index = -1;
   unsigned int dist_calls = 0;
 
-  VisitRegistry outerRegistry(series.size() - w_size, seed);
+  // one slot per window start 0..size-w_size, the last window included (matches saxpy)
+  VisitRegistry outerRegistry(series.size() - w_size + 1, seed);
   int outer_idx = outerRegistry.getNextUnvisited();
 
   while(!(-1==outer_idx)){ // while there is a position to try
@@ -26,7 +27,7 @@ discord_record find_best_discord_brute_force(const NumericVector& series, int w_
     std::vector<double>* candidate_seq = &(znorms->at(outer_idx));
 
     double nnDistance = std::numeric_limits<double>::max();
-    VisitRegistry innerRegistry(series.size() - w_size, seed);
+    VisitRegistry innerRegistry(series.size() - w_size + 1, seed);
 
     int inner_idx = innerRegistry.getNextUnvisited();
     while(!(-1==inner_idx)){
@@ -71,8 +72,10 @@ discord_record find_best_discord_brute_force(const NumericVector& series, int w_
 //' @param n_threshold the z-normalization threshold.
 //' @param seed the random seed for the candidate visit order; a negative value
 //' (the default) leaves it non-reproducible, a non-negative value makes the
-//' search trajectory (and its distance-call count) reproducible. The reported
-//' discords are identical either way.
+//' search trajectory (and its distance-call count) reproducible on one platform. The order comes from the C++ standard library's
+//' \code{std::shuffle}, whose algorithm differs between libraries, so the
+//' trajectory and call count differ between, e.g., Linux and macOS.
+//' The reported discords are identical either way.
 //' @useDynLib jmotif
 //' @export
 //' @references Keogh, E., Lin, J., Fu, A.,
@@ -102,7 +105,8 @@ Rcpp::DataFrame find_discords_brute_force(
   }
 
   VisitRegistry registry(ts.length(), seed);
-  registry.markVisited(ts.length() - w_size, ts.length());
+  // positions past the last window start are never candidates; the last window is
+  registry.markVisited(ts.length() - w_size + 1, ts.length());
 
   int discord_counter = 0;
   while(discord_counter < discords_num){

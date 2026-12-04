@@ -9,8 +9,10 @@
 #' @param n_threshold the z-normalization threshold.
 #' @param seed the random seed for the candidate visit order; a negative value
 #' (the default) leaves it non-reproducible, a non-negative value makes the
-#' search trajectory (and its distance-call count) reproducible. The reported
-#' discords are identical either way.
+#' search trajectory (and its distance-call count) reproducible on one platform. The order comes from the C++ standard library's
+#' \code{std::shuffle}, whose algorithm differs between libraries, so the
+#' trajectory and call count differ between, e.g., Linux and macOS.
+#' The reported discords are identical either way.
 #' @useDynLib jmotif
 #' @export
 #' @references Keogh, E., Lin, J., Fu, A.,
@@ -60,8 +62,10 @@ early_abandoned_dist <- function(seq1, seq2, upper_limit) {
 #' @param discords_num the number of discords to report.
 #' @param seed the random seed for the random-search visit order; a negative
 #' value (the default) leaves it non-reproducible, a non-negative value makes
-#' the search trajectory (and its distance-call count) reproducible. The
-#' reported discords are identical either way.
+#' the search trajectory (and its distance-call count) reproducible on one platform. The order comes from the C++ standard library's
+#' \code{std::shuffle}, whose algorithm differs between libraries, so the
+#' trajectory and call count differ between, e.g., Linux and macOS.
+#' The reported discords are identical either way.
 #' @useDynLib jmotif
 #' @export
 #' @references Keogh, E., Lin, J., Fu, A.,
@@ -129,8 +133,19 @@ str_to_repair_grammar <- function(str) {
 #' (a negative value) keeps the historical fixed-default engine, which is itself
 #' deterministic but not caller-controllable; a non-negative value lets the
 #' caller choose the shuffle, so a different reproducible search trajectory (and
-#' distance-call count) can be obtained. The reported discords are identical
-#' either way -- only the search trajectory depends on it.
+#' distance-call count) can be obtained. Either is reproducible on one platform. The order comes from the C++ standard library's
+#' \code{std::shuffle}, whose algorithm differs between libraries, so the
+#' trajectory and call count differ between, e.g., Linux and macOS.
+#' The reported discords are identical either way -- only the search trajectory
+#' depends on it.
+#' @param span_cache_mb the memory budget, in MiB, for caching z-normalized
+#' grammar spans during the search (default 256). RRA compares the same spans
+#' many times; caching them makes the search 1.5--3.4x faster on the test series
+#' at a cost of memory (about 2 KiB per series point, e.g. 64 MiB at
+#' n = 35,040). The budget is a ceiling, not an allocation: the cache grows only
+#' to what the search needs. When it is full, stored spans are still reused and
+#' new ones are computed on every call. \code{0} disables the cache and
+#' \code{Inf} removes the cap. The results are identical for every setting.
 #' @useDynLib jmotif
 #' @export
 #' @references Senin Pavel and Malinchik Sergey,
@@ -141,8 +156,8 @@ str_to_repair_grammar <- function(str) {
 #' plot(ecg0606, type = "l", col = "cornflowerblue", main = "ECG 0606")
 #' lines(x=c(discords[1,2]:(discords[1,2]+100)),
 #'    y=ecg0606[discords[1,2]:(discords[1,2]+100)], col="red")
-find_discords_rra <- function(series, w_size, paa_size, a_size, nr_strategy, n_threshold = 0.01, discords_num = 3L, seed = -1L) {
-    .Call('_jmotif_find_discords_rra', PACKAGE = 'jmotif', series, w_size, paa_size, a_size, nr_strategy, n_threshold, discords_num, seed)
+find_discords_rra <- function(series, w_size, paa_size, a_size, nr_strategy, n_threshold = 0.01, discords_num = 3L, seed = -1L, span_cache_mb = 256) {
+    .Call('_jmotif_find_discords_rra', PACKAGE = 'jmotif', series, w_size, paa_size, a_size, nr_strategy, n_threshold, discords_num, seed, span_cache_mb)
 }
 
 #' Converts a single time series into a bag of words.
@@ -160,6 +175,10 @@ find_discords_rra <- function(series, w_size, paa_size, a_size, nr_strategy, n_t
 #' Data Mining (ICDM), 2013 IEEE 13th International Conference on, pp.1175,1180, 7-10 Dec. 2013.
 #' @references Salton, G., Wong, A., Yang., C.,
 #' A vector space model for automatic indexing. Commun. ACM 18, 11, 613-620, 1975.
+#' @examples
+#' data(CBF)
+#' sample <- CBF[["data_test"]][CBF[["labels_test"]] == 1, ][1, ]
+#' series_to_wordbag(sample, 60, 6, 6, "exact", 0.01)
 series_to_wordbag <- function(ts, w_size, paa_size, a_size, nr_strategy, n_threshold) {
     .Call('_jmotif_series_to_wordbag', PACKAGE = 'jmotif', ts, w_size, paa_size, a_size, nr_strategy, n_threshold)
 }
@@ -179,6 +198,10 @@ series_to_wordbag <- function(ts, w_size, paa_size, a_size, nr_strategy, n_thres
 #' Data Mining (ICDM), 2013 IEEE 13th International Conference on, pp.1175,1180, 7-10 Dec. 2013.
 #' @references Salton, G., Wong, A., Yang., C.,
 #' A vector space model for automatic indexing. Commun. ACM 18, 11, 613-620, 1975.
+#' @examples
+#' data(CBF)
+#' train <- CBF[["data_train"]]
+#' manyseries_to_wordbag(train[CBF[["labels_train"]] == 1, ], 60, 6, 6, "exact", 0.01)
 manyseries_to_wordbag <- function(data, w_size, paa_size, a_size, nr_strategy, n_threshold) {
     .Call('_jmotif_manyseries_to_wordbag', PACKAGE = 'jmotif', data, w_size, paa_size, a_size, nr_strategy, n_threshold)
 }
@@ -220,6 +243,17 @@ bags_to_tfidf <- function(data) {
 #' Data Mining (ICDM), 2013 IEEE 13th International Conference on, pp.1175,1180, 7-10 Dec. 2013.
 #' @references Salton, G., Wong, A., Yang., C.,
 #' A vector space model for automatic indexing. Commun. ACM 18, 11, 613-620, 1975.
+#' @examples
+#' data(CBF)
+#' w <- 60; p <- 6; a <- 6
+#' train <- CBF[["data_train"]]
+#' bag1 <- manyseries_to_wordbag(train[CBF[["labels_train"]] == 1, ], w, p, a, "exact", 0.01)
+#' bag2 <- manyseries_to_wordbag(train[CBF[["labels_train"]] == 2, ], w, p, a, "exact", 0.01)
+#' bag3 <- manyseries_to_wordbag(train[CBF[["labels_train"]] == 3, ], w, p, a, "exact", 0.01)
+#' tfidf <- bags_to_tfidf(list(cylinder = bag1, bell = bag2, funnel = bag3))
+#' sample <- CBF[["data_test"]][CBF[["labels_test"]] == 3, ][1, ]
+#' bag <- series_to_wordbag(sample, w, p, a, "exact", 0.01)
+#' cosine_sim(list(bag = bag, tfidf = tfidf))
 cosine_sim <- function(data) {
     .Call('_jmotif_cosine_sim', PACKAGE = 'jmotif', data)
 }
@@ -286,6 +320,9 @@ series_to_string <- function(ts, a_size) {
 #' @references Lonardi, S., Lin, J., Keogh, E., Patel, P.,
 #' Finding motifs in time series.
 #' In Proc. of the 2nd Workshop on Temporal Data Mining (pp. 53-68). (2002)
+#' @examples
+#' data(ecg0606)
+#' head(sax_via_window(ecg0606, 100, 4, 4, "exact", 0.01))
 sax_via_window <- function(ts, w_size, paa_size, a_size, nr_strategy, n_threshold) {
     .Call('_jmotif_sax_via_window', PACKAGE = 'jmotif', ts, w_size, paa_size, a_size, nr_strategy, n_threshold)
 }
