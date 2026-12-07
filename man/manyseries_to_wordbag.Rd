@@ -7,7 +7,8 @@
 manyseries_to_wordbag(data, w_size, paa_size, a_size, nr_strategy, n_threshold)
 }
 \arguments{
-\item{data}{the timeseries data, row-wise.}
+\item{data}{the timeseries data, row-wise. An infinite value is an error; \code{NaN} and
+\code{NA} in each row are imputed first; see \code{\link{interpolate_nan}}.}
 
 \item{w_size}{the sliding window size.}
 
@@ -15,9 +16,12 @@ manyseries_to_wordbag(data, w_size, paa_size, a_size, nr_strategy, n_threshold)
 
 \item{a_size}{the alphabet size.}
 
-\item{nr_strategy}{the NR strategy.}
+\item{nr_strategy}{the numerosity reduction strategy: "none", "exact" or "mindist", in
+lower case. Any other value is an error.}
 
-\item{n_threshold}{the normalization threshold.}
+\item{n_threshold}{the z-normalization threshold, a finite number > 0; see
+\code{\link{znorm}}. 0, a negative value, \code{Inf}, \code{NaN} or \code{NA} is an
+error.}
 }
 \description{
 Converts a set of time-series into a single bag of words.

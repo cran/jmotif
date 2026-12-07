@@ -16,7 +16,9 @@ find_discords_hotsax(
 )
 }
 \arguments{
-\item{ts}{the input timeseries.}
+\item{ts}{the input timeseries.
+An infinite value is an error; \code{NaN} and \code{NA} are imputed first; see
+\code{\link{interpolate_nan}}.}
 
 \item{w_size}{the sliding window size.}
 
@@ -24,15 +26,21 @@ find_discords_hotsax(
 
 \item{a_size}{the alphabet size.}
 
-\item{n_threshold}{the normalization threshold.}
+\item{n_threshold}{the z-normalization threshold, a finite number > 0; see
+\code{\link{znorm}}. 0, a negative value, \code{Inf}, \code{NaN} or \code{NA} is an
+error.}
 
-\item{discords_num}{the number of discords to report.}
+\item{discords_num}{the number of discords to report. The search returns fewer when
+it reaches a discord whose nearest-neighbor distance is below 1e-9: such a pattern
+repeats up to floating-point round-off and is no anomaly, so it and every later
+discord are left out. jmotif-sax 2.1.0 (Java) and saxpy 2.2.0 use the same tolerance. When no
+discord is left, the result is an empty data frame and a warning says so.}
 
 \item{seed}{the random seed for the random-search visit order; a negative
 value (the default) leaves it non-reproducible, a non-negative value makes
-the search trajectory (and its distance-call count) reproducible on one platform. The order comes from the C++ standard library's
-\code{std::shuffle}, whose algorithm differs between libraries, so the
-trajectory and call count differ between, e.g., Linux and macOS.
+the search trajectory (and its distance-call count) reproducible. The order is a Fisher-Yates shuffle over
+the raw output of \code{std::mt19937}, whose values the C++ standard fixes; it does not
+use \code{std::shuffle} or hash-table iteration, which differ between C++ libraries.
 The reported discords are identical either way.}
 }
 \description{

@@ -10,7 +10,9 @@ alphabet_to_cuts(a_size)
 \item{a_size}{the alphabet size, a value between 2 and 20 (inclusive).}
 }
 \description{
-Translates an alphabet size into the array of corresponding SAX cut-lines built using the Normal distribution.
+The cuts for alphabet size \code{a} are \code{-Inf} and the normal quantiles of
+\code{k / a} for \code{k} from 1 to \code{a - 1}, correctly rounded to the
+nearest double. They can differ from \code{qnorm((1:(a - 1)) / a)} in the last bits.
 }
 \examples{
 alphabet_to_cuts(5)

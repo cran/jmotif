@@ -7,7 +7,9 @@
 sax_via_window(ts, w_size, paa_size, a_size, nr_strategy, n_threshold)
 }
 \arguments{
-\item{ts}{the input timeseries.}
+\item{ts}{the input timeseries.
+An infinite value is an error; \code{NaN} and \code{NA} are imputed first; see
+\code{\link{interpolate_nan}}.}
 
 \item{w_size}{the sliding window size.}
 
@@ -15,16 +17,17 @@ sax_via_window(ts, w_size, paa_size, a_size, nr_strategy, n_threshold)
 
 \item{a_size}{the alphabet size.}
 
-\item{nr_strategy}{the Numerosity Reduction strategy, acceptable values are "exact" and "mindist" --
-any other value triggers no numerosity reduction.}
+\item{nr_strategy}{the numerosity reduction strategy: "none", "exact" or "mindist", in
+lower case. Any other value is an error.}
 
-\item{n_threshold}{the normalization threshold.}
+\item{n_threshold}{the z-normalization threshold, a finite number > 0; see
+\code{\link{znorm}}. 0, a negative value, \code{Inf}, \code{NaN} or \code{NA} is an
+error.}
 }
 \description{
 Discretizes a time series with SAX via sliding window.
 }
 \examples{
-data(ecg0606)
 head(sax_via_window(ecg0606, 100, 4, 4, "exact", 0.01))
 }
 \references{

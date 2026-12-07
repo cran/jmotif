@@ -43,12 +43,7 @@ double slice_mean(const std::vector<double>& ts, int start, int end) {
 }
 
 double slice_stdev_pop(const std::vector<double>& ts, int start, int end, double mean) {
-  double sq_sum = 0.0;
-  for (int i = start; i < end; i++) {
-    double d = ts[i] - mean;
-    sq_sum += d * d;
-  }
-  return std::sqrt(sq_sum / (end - start));
+  return _stdev_pop(ts.data() + start, end - start, mean);
 }
 
 double vec_mean(const std::vector<double>& v) {
@@ -60,12 +55,7 @@ double vec_mean(const std::vector<double>& v) {
 }
 
 double vec_stdev_pop(const std::vector<double>& v, double mean) {
-  double sq_sum = 0.0;
-  for (double x : v) {
-    double d = x - mean;
-    sq_sum += d * d;
-  }
-  return std::sqrt(sq_sum / v.size());
+  return _stdev_pop(v.data(), v.size(), mean);
 }
 
 double znormed_rms_dist_equal(
@@ -76,15 +66,17 @@ double znormed_rms_dist_equal(
   double m2 = slice_mean(ts, s2, e2);
   double sd1 = slice_stdev_pop(ts, s1, e1, m1);
   double sd2 = slice_stdev_pop(ts, s2, e2, m2);
-  bool raw1 = sd1 < n_threshold;
-  bool raw2 = sd2 < n_threshold;
+  bool zero1 = !(sd1 >= n_threshold);
+  bool zero2 = !(sd2 >= n_threshold);
 
   double res = 0.0;
   for (int i = 0; i < n; i++) {
-    double a = raw1 ? ts[s1 + i] : (ts[s1 + i] - m1) / sd1;
-    double b = raw2 ? ts[s2 + i] : (ts[s2 + i] - m2) / sd2;
+    double a = zero1 ? 0.0 : (ts[s1 + i] - m1) / sd1;
+    double b = zero2 ? 0.0 : (ts[s2 + i] - m2) / sd2;
     double d = a - b;
-    res += d * d;
+    // Product in its own statement, so clang does not fuse it into an FMA (see jmotif.h).
+    double sq = d * d;
+    res += sq;
   }
   return std::sqrt(res) / n;
 }
@@ -97,15 +89,16 @@ double znormed_rms_dist_slice_vec(
   double m2 = vec_mean(b);
   double sd1 = slice_stdev_pop(ts, s1, e1, m1);
   double sd2 = vec_stdev_pop(b, m2);
-  bool raw1 = sd1 < n_threshold;
-  bool raw2 = sd2 < n_threshold;
+  bool zero1 = !(sd1 >= n_threshold);
+  bool zero2 = !(sd2 >= n_threshold);
 
   double res = 0.0;
   for (int i = 0; i < n; i++) {
-    double a = raw1 ? ts[s1 + i] : (ts[s1 + i] - m1) / sd1;
-    double bv = raw2 ? b[i] : (b[i] - m2) / sd2;
+    double a = zero1 ? 0.0 : (ts[s1 + i] - m1) / sd1;
+    double bv = zero2 ? 0.0 : (b[i] - m2) / sd2;
     double d = a - bv;
-    res += d * d;
+    double sq = d * d;
+    res += sq;
   }
   return std::sqrt(res) / n;
 }
@@ -119,15 +112,16 @@ double znormed_rms_dist_vec_slice(
   double m2 = slice_mean(ts, s2, e2);
   double sd1 = vec_stdev_pop(a, m1);
   double sd2 = slice_stdev_pop(ts, s2, e2, m2);
-  bool raw1 = sd1 < n_threshold;
-  bool raw2 = sd2 < n_threshold;
+  bool zero1 = !(sd1 >= n_threshold);
+  bool zero2 = !(sd2 >= n_threshold);
 
   double res = 0.0;
   for (int i = 0; i < n; i++) {
-    double av = raw1 ? a[i] : (a[i] - m1) / sd1;
-    double b = raw2 ? ts[s2 + i] : (ts[s2 + i] - m2) / sd2;
+    double av = zero1 ? 0.0 : (a[i] - m1) / sd1;
+    double b = zero2 ? 0.0 : (ts[s2 + i] - m2) / sd2;
     double d = av - b;
-    res += d * d;
+    double sq = d * d;
+    res += sq;
   }
   return std::sqrt(res) / n;
 }
@@ -138,14 +132,15 @@ double znormed_rms_dist_precomputed(
   int n = za.size();
   for (int i = 0; i < n; i++) {
     double d = za[i] - zb[i];
-    res += d * d;
+    double sq = d * d;
+    res += sq;
   }
   return std::sqrt(res) / n;
 }
 
 // One span of the series compared at a given length: the span itself, or its
-// PAA reduction when the length is shorter, z-normalized (kept raw when its
-// standard deviation is below the threshold).
+// PAA reduction when the length is shorter, z-normalized (all zeros when its
+// standard deviation is below the threshold or NaN, as in _znorm).
 struct span_key {
   int start;
   int end;
@@ -170,9 +165,9 @@ void span_values(const std::vector<double>& ts, int start, int end, int len,
   if (len == end - start) {
     double m = slice_mean(ts, start, end);
     double sd = slice_stdev_pop(ts, start, end, m);
-    bool raw = sd < n_threshold;
+    bool zero = !(sd >= n_threshold);
     for (int i = 0; i < len; i++) {
-      out[i] = raw ? ts[start + i] : (ts[start + i] - m) / sd;
+      out[i] = zero ? 0.0 : (ts[start + i] - m) / sd;
     }
     return;
   }
@@ -180,9 +175,9 @@ void span_values(const std::vector<double>& ts, int start, int end, int len,
   _paa2_range(ts, start, end, len, paa);
   double m = vec_mean(paa);
   double sd = vec_stdev_pop(paa, m);
-  bool raw = sd < n_threshold;
+  bool zero = !(sd >= n_threshold);
   for (int i = 0; i < len; i++) {
-    out[i] = raw ? paa[i] : (paa[i] - m) / sd;
+    out[i] = zero ? 0.0 : (paa[i] - m) / sd;
   }
 }
 
@@ -211,7 +206,8 @@ public:
     if (it != spans_.end()) {
       return it->second;
     }
-    double size = (double) len * sizeof(double) + ENTRY_OVERHEAD;
+    double bytes = (double) len * sizeof(double);
+    double size = bytes + ENTRY_OVERHEAD;
     if (used_ + size > budget_) {
       span_values(ts_, start, end, len, n_threshold_, scratch);
       return scratch;
@@ -278,16 +274,18 @@ double _shrinked_distance(int start1, int end1, int start2, int end2, std::vecto
 
   if(len1 == len2) {
     for(int i=0; i<len1; i++){
-      res = res + (series->at(start1+i) - series->at(start2+i)) *
-        (series->at(start1+i) - series->at(start2+i));
+      double d = series->at(start1+i) - series->at(start2+i);
+      double sq = d * d;
+      res = res + sq;
       count++;
     }
     return sqrt(res) / (double) count;
   } else {
     int min_length = std::min(len1, len2);
     for(int i=0; i<min_length; i++){
-      res = res + (series->at(start1+i) - series->at(start2+i)) *
-        (series->at(start1+i) - series->at(start2+i));
+      double d = series->at(start1+i) - series->at(start2+i);
+      double sq = d * d;
+      res = res + sq;
       count++;
     }
     return sqrt(res) / (double) count;
@@ -307,6 +305,7 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
       std::vector<rule_interval> *intervals,
       std::unordered_set<int> *global_visited_positions, double n_threshold,
       const std::vector<std::vector<double>>* znorm_windows,
+      const std::vector<char>* eligible,
       int seed = -1, rra_span_cache* span_cache = nullptr){
 
   // *****
@@ -342,11 +341,13 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
     if(find != global_visited_positions->end()){
       continue;
     }
+    // a rule interval with no interval of its length outside its exclusion zone
+    if (!(*eligible)[i]) {
+      continue;
+    }
 
-    // mark the interval location
-    std::unordered_set<int> visited_locations;
-    visited_locations.reserve(ts->size());
-
+    // the exclusion zone: a candidate that starts in [markStart, markEnd) overlaps the
+    // interval or lies too close to it, and is not compared
     int markStart = c_interval.start - (c_interval.end - c_interval.start);
     if (markStart < 0) {
       markStart = 0;
@@ -355,9 +356,11 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
     if (markEnd > (int) ts->size()) {
       markEnd = ts->size();
     }
-    for(int j=markStart;j<markEnd;j++){
-      visited_locations.emplace(j);
-    }
+    // the same-rule occurrences compared below, so the random phase does not compare
+    // them again. Up to 1.3.3 the random phase skipped every interval that shared a
+    // start with one of them, including intervals of other rules and lengths, and could
+    // miss the true nearest neighbour.
+    std::set<std::pair<int, int>> compared;
 
     // initialize the distance
     double nn_distance = std::numeric_limits<double>::max();
@@ -369,18 +372,22 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
     //   " for rule " << c_interval.rule_id <<
     //    ", best so far dist " << bestSoFarDistance << std::endl;
 
-    auto this_rule_occurrences = grammar->at(c_interval.rule_id).rule_intervals;
-//     Rcout << "   going to iterate over " << this_rule_occurrences.size() <<
-//      " rule occurrences first " << std::endl;
+    // Same-rule occurrences come first. They are token-index pairs mapped to
+    // series positions through indexes. A zero-coverage run (rule_id -1) has
+    // no other occurrence: as in GrammarViz, where each run is its own rule,
+    // its only occurrence is itself, so it goes straight to the random phase,
+    // which compares series intervals directly.
+    std::vector<std::pair<int, int>> this_rule_occurrences;
+    if (c_interval.rule_id >= 0) {
+      this_rule_occurrences = grammar->at(c_interval.rule_id).rule_intervals;
+    }
 
     for(auto it=this_rule_occurrences.begin(); it !=this_rule_occurrences.end(); ++it) {
       // Rcout << "0.0\n";
       int start = indexes->at(it->first);
       // Rcout << "0.1" << start << "\n";
-      auto found = visited_locations.find(start);
-      if (found == visited_locations.end()) {
-        visited_locations.emplace(start);
-        int end = indexes->at(it->second) + w_size;
+      int end = indexes->at(it->second) + w_size;
+      if ((start < markStart || start >= markEnd) && compared.emplace(start, end).second) {
         // Rcout << "    examining a candidate at " << start << "-" <<
          // end << std::endl;
         distance_calls_counter++;
@@ -422,8 +429,8 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
       int cIndex = 0;
       for (unsigned j = 0; j < intervals->size(); j++) {
         rule_interval interval = intervals->at(j);
-        auto found = visited_locations.find(interval.start);
-        if (found == visited_locations.end()) {
+        if ((interval.start < markStart || interval.start >= markEnd) &&
+            compared.find(std::make_pair(interval.start, interval.end)) == compared.end()) {
           visit_array[cIndex] = j;
           cIndex++;
           //} else {
@@ -436,19 +443,16 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
       // shuffle the visit array
       // only shuffle the filled portion of visit_array
       if (cIndex >= 0) {
-        // seed < 0 keeps the historical default-constructed engine (a fixed
-        // default seed -- deterministic but not caller-controllable); seed >= 0
-        // makes the phase-2 visit order caller-reproducible. Both hold on one
-        // platform only: std::shuffle's algorithm and default_random_engine
-        // (minstd_rand0 in libstdc++, minstd_rand in libc++) are
-        // implementation-defined. Either way the
-        // discord result is order-independent; only the distance-call count and
-        // search trajectory depend on the order.
-        std::default_random_engine rng = (seed < 0)
-            ? std::default_random_engine{}
-            : std::default_random_engine{(unsigned) seed};
-        // std::shuffle(std::begin(visit_array), std::end(visit_array), rng); # old bad code, throws us into -1 zone
-        std::shuffle(visit_array.begin(), visit_array.begin() + cIndex + 1, rng);
+        // seed < 0 keeps a default-constructed engine (a fixed default seed --
+        // deterministic but not caller-controllable); seed >= 0 makes the phase-2
+        // visit order caller-reproducible. std::mt19937 and _fisher_yates depend on no
+        // implementation-defined algorithm; up to 1.3.3 std::default_random_engine
+        // (minstd_rand0 in libstdc++, minstd_rand in libc++) and std::shuffle were
+        // implementation-defined. Either way the discord result is
+        // order-independent; only the distance-call count and search trajectory
+        // depend on the order.
+        std::mt19937 rng = (seed < 0) ? std::mt19937{} : std::mt19937{(unsigned) seed};
+        _fisher_yates(visit_array.data(), (size_t) cIndex + 1, rng);
       }
 //      for (int j = cIndex; j > 0; j--) {
 //        int index = armaRand() % (j + 1);
@@ -463,7 +467,7 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
         cIndex--;
 
         // safety check (optional)
-        if (idx < 0 || idx >= intervals->size()) continue;
+        if (idx < 0 || idx >= (int) intervals->size()) continue;
 
         rule_interval randomInterval = intervals->at(idx);
 
@@ -516,7 +520,10 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
 
     } // random search
 
-    if(nn_distance > bestSoFarDistance){
+    // nn_distance stays at max() when no neighbour was compared, or every
+    // distance was NaN; such a candidate is not a discord (as in GrammarViz)
+    if(nn_distance < std::numeric_limits<double>::max() &&
+       nn_distance > bestSoFarDistance){
       bestSoFarDistance = nn_distance;
       bestSoFarPosition = c_interval.start;
       bestSoFarLength = c_interval.end - c_interval.start;
@@ -544,22 +551,42 @@ rra_discord_record find_best_rra_discord(std::vector<double> *ts, int w_size,
 //' Usually works the best with higher than that for HOT-SAX sizes of discretization parameters
 //' (i.e., PAA and Alphabet sizes).
 //'
+//' The candidates are the intervals of the grammar rules and the runs of at least
+//' \code{max(2, paa_size)} points that no rule covers (\code{rule_id} -1). The exclusion zone of a candidate from \code{start}
+//' to \code{end} (\code{end} not included) is \code{[start - (end - start), end)}; its
+//' nearest neighbor is the closest interval, of any length, that starts outside that
+//' zone, with the longer of the two resampled to the shorter length. A rule interval is
+//' eligible, and can be reported, only if an interval of its own length starts outside
+//' its zone; without one its distance would come from resampling alone. An uncovered run
+//' is always eligible. Every interval remains a neighbor of the others, eligible or not.
+//' After a discord is reported, no candidate that starts in its zone is reported.
+//'
 //' @param series the input timeseries.
+//' An infinite value is an error; \code{NaN} and \code{NA} are imputed first; see
+//' \code{\link{interpolate_nan}}.
 //' @param w_size the sliding window size.
 //' @param paa_size the PAA size.
 //' @param a_size the alphabet size.
-//' @param nr_strategy the numerosity reduction strategy ("none", "exact", "mindist").
-//' @param n_threshold the normalization threshold.
-//' @param discords_num the number of discords to report.
+//' @param nr_strategy the numerosity reduction strategy: "none", "exact" or "mindist", in
+//' lower case. Any other value is an error.
+//' @param n_threshold the z-normalization threshold, a finite number > 0; see
+//' \code{\link{znorm}}. 0, a negative value, \code{Inf}, \code{NaN} or \code{NA} is an
+//' error.
+//' @param discords_num the number of discords to report. The search returns fewer when
+//' it reaches a discord whose nearest-neighbor distance is below 1e-9: such a pattern
+//' repeats up to floating-point round-off and is no anomaly, so it and every later
+//' discord are left out. jmotif-sax 2.1.0 (Java) and saxpy 2.2.0 use the same tolerance. When no
+//' discord is found, because no candidate is eligible or none is at 1e-9 or more from its
+//' neighbor, the result is an empty data frame and a warning says so.
 //' @param seed the random seed for the phase-2 search-order shuffle. The default
-//' (a negative value) keeps the historical fixed-default engine, which is itself
-//' deterministic but not caller-controllable; a non-negative value lets the
-//' caller choose the shuffle, so a different reproducible search trajectory (and
-//' distance-call count) can be obtained. Either is reproducible on one platform. The order comes from the C++ standard library's
-//' \code{std::shuffle}, whose algorithm differs between libraries, so the
-//' trajectory and call count differ between, e.g., Linux and macOS.
-//' The reported discords are identical either way -- only the search trajectory
-//' depends on it.
+//' (a negative value) uses the engine's fixed default seed, which is deterministic
+//' but not caller-controllable; a non-negative value lets the caller choose the
+//' shuffle, so a different reproducible search trajectory (and distance-call count)
+//' can be obtained. The order is a Fisher-Yates shuffle over the raw output of
+//' \code{std::mt19937}, whose values the C++ standard fixes, and equally frequent
+//' candidates go in ascending rule id; neither uses \code{std::shuffle} or hash-table
+//' iteration, which differ between C++ libraries. The reported discords are
+//' identical either way -- only the search trajectory depends on it.
 //' @param span_cache_mb the memory budget, in MiB, for caching z-normalized
 //' grammar spans during the search (default 256). RRA compares the same spans
 //' many times; caching them makes the search 1.5--3.4x faster on the test series
@@ -586,13 +613,17 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
   if (!(span_cache_mb >= 0)) {
     stop("'span_cache_mb' must be >= 0 (use Inf for no cap)");
   }
+  _check_window_sax(series.length(), w_size, paa_size, a_size);
+  _check_discords_num(discords_num);
+  _check_threshold(n_threshold, "n_threshold");
+  _check_nr_strategy(nr_strategy);
 
   // *****
   // std::chrono::time_point<std::chrono::system_clock> tstart0, tstart, tend;
   // tstart0 = std::chrono::system_clock::now();
   // tstart = std::chrono::system_clock::now();
 
-  std::vector<double> ts = Rcpp::as<std::vector<double>>(series);
+  std::vector<double> ts = _interpolate_nan(Rcpp::as<std::vector<double>>(series), "'series'");
   std::vector<int> visit_array(ts.size(), -1);
 
   std::unordered_map<int, std::string> sax_map = _sax_via_window(
@@ -603,6 +634,16 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
   // std::chrono::duration<double> elapsed_seconds = tend - tstart;
   // Rcout << "  sax conversion: " << elapsed_seconds.count() << "s\n";
   // tstart = std::chrono::system_clock::now();
+
+  // not reached (the window fits the series and NaN are imputed), but an empty map
+  // would make sax_str empty below
+  if (sax_map.empty()) {
+    return Rcpp::DataFrame::create(
+      Named("rule_id") = IntegerVector(0), Named("start") = IntegerVector(0),
+      Named("end") = IntegerVector(0), Named("length") = IntegerVector(0),
+      Named("nn_distance") = NumericVector(0),
+      Named("distance_calls") = IntegerVector(0));
+  }
 
   // sax_map maps time-series positions to corresponding SAX words
   // to compose the string we need to order keys
@@ -650,7 +691,17 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
   //
   std::vector<rule_interval> intervals;
   std::vector<int> coverage_array(ts.size(), 0);
-  for(auto it = grammar.begin(); it != grammar.end(); ++it) {
+  // rules in ascending id, as Java GrammarViz iterates them: grammar is a
+  // std::unordered_map, whose iteration order differs between standard libraries and
+  // used to set the order of equally frequent candidates (and of exactly tied discords)
+  std::vector<int> grammar_ids;
+  grammar_ids.reserve(grammar.size());
+  for (const auto& kv : grammar) {
+    grammar_ids.push_back(kv.first);
+  }
+  std::sort(grammar_ids.begin(), grammar_ids.end());
+  for (int grammar_id : grammar_ids) {
+    auto it = grammar.find(grammar_id);
     if(0 == it->first){
       continue; // skip R0
     }
@@ -682,11 +733,6 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
 
   // we need to examine the coverage curve for continous zero intervals and mark those
   //
-  rule_record rec_zero_cover;
-  rec_zero_cover.rule_id = -1;
-  rec_zero_cover.rule_string = "xxx";
-  rec_zero_cover.expanded_rule_string = "xxx";
-  bool need_placement = false;
   int start = -1;
   bool in_interval = false;
 
@@ -707,9 +753,10 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
   // pathological: _fast_znorm mean-centers a length-1 span to [0.0], making its
   // distance 0 to *everything*, which both fabricates a spurious nn=0 "discord"
   // and poisons the early-abandon best-so-far, inflating distance calls ~20x
-  // (ECG308 100,4,4: saxpy 479,346 calls with the fix). This C++ port does NOT
-  // share that catastrophe: _znorm (znorm.cpp) returns the RAW UNCENTERED clone
-  // when stdev < threshold, so a length-1 span yields a NONZERO distance, not 0.
+  // (ECG308 100,4,4: saxpy 479,346 calls with the fix). jmotif-R 1.3.3 and
+  // earlier kept a span below the threshold raw, so a length-1 span had a NONZERO
+  // distance. Such a span now maps to zeros, as in jmotif-sax, and only the
+  // minimum below keeps length-1 spans out.
   // On the ECG308 100,4,4 row we benchmarked the degenerate span was NOT the
   // winning discord -- but it CAN win on other rows: an A/B build comparison
   // found the C++ original (no Fix-1) reporting rule_id == -1, [0,1) (length 1)
@@ -722,11 +769,10 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
   // expected to be modest (possibly neutral on rows with no short run) and is to
   // be MEASURED, not assumed.
   //
-  // This DELIBERATELY DIVERGES from the authoritative Java GrammarViz
-  // (GrammarVizAnomaly.getZeroIntervals, lines 922-939), which keeps EVERY zero
-  // run including length 1 (`new RuleInterval(id, start, i, 0)` with no length
-  // guard). The divergence is justified by the two points above; the per-point
-  // behavior is otherwise identical to Java (cover = 0 still sorts these first).
+  // Java GrammarViz applies the same minimum: RRAIntervalBuilder drops zero runs
+  // shorter than GrammarVizAnomaly.minUncoveredGapLength(paaSize) =
+  // max(2, paaSize). (Older GrammarViz versions kept every run, including
+  // length 1.)
   //
   // Signedness: the loop counter i is unsigned and start is int, so compute the
   // run length as a signed int (run_len = (int)i - start) before comparing, to
@@ -743,8 +789,6 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
       int run_len = (int) i - start;
       if (run_len >= min_uncovered) {
 
-        need_placement = true;
-
         rule_interval ri;
         // Zero-coverage stretch: no grammar rule covers it. cover = 0 makes these
         // sort FIRST (rarest-first) -- an uncovered span is maximally anomalous.
@@ -759,11 +803,7 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
         ri.end=i;
         ri.rule_id=-1;
 
-        rec_zero_cover.rule_occurrences.push_back(start);
-        rec_zero_cover.rule_intervals.push_back(std::make_pair(start, i));
-
-        // NOTE: this interval was previously push_back'd TWICE (once before and
-        // once after the rec_zero_cover bookkeeping), duplicating every
+        // NOTE: this interval was previously push_back'd TWICE, duplicating every
         // zero-coverage candidate in the search list -- inflating the candidate
         // set and wasting distance calls on an identical interval. Insert once.
         intervals.push_back(ri);
@@ -778,8 +818,15 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
     }
   }
 
-  if(need_placement) {
-    grammar.emplace(-1, rec_zero_cover);
+  // a run that reaches the end of the series is a candidate too
+  // (GrammarVizAnomaly.getZeroIntervals emits [start, length))
+  if (in_interval && (int) coverage_array.size() - start >= min_uncovered) {
+    rule_interval ri;
+    ri.cover = 0;
+    ri.start = start;
+    ri.end = coverage_array.size();
+    ri.rule_id = -1;
+    intervals.push_back(ri);
   }
 
   // Rank the candidate intervals "rarest first" so the early-abandoning NN
@@ -810,10 +857,8 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
   // single Double.compare key, NO secondary key) and saxpy's list.sort (also
   // stable). stable_sort preserves construction order within a tie-group and
   // removes the run-to-run / STL-version reordering that the previous std::sort
-  // could introduce. Note FULL byte-for-byte tie order still cannot match Java:
-  // the construction order itself differs because `grammar` is a
-  // std::unordered_map (implementation-defined iteration order) whereas Java
-  // iterates rules in deterministic id order. We deliberately keep the single
+  // could introduce. The construction order is ascending rule id (see above), as
+  // in Java, then the zero-coverage runs in series order. We deliberately keep the single
   // frequency key with no secondary tie-break, mirroring all three sibling
   // implementations rather than inventing one here.
 
@@ -834,6 +879,39 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
   //       << " starting at " << intervals[last_idx].start << " ending at " << intervals[last_idx].end
   //       << " : " << intervals[last_idx].cover << std::endl;
   // tstart = std::chrono::system_clock::now();
+
+  // A rule interval is a candidate only if some interval of the same length starts
+  // outside its exclusion zone [start - length, end). Otherwise its nearest neighbour is
+  // a shorter or longer interval resampled to its length: on a periodic series the
+  // longest rule interval, whose zone leaves no interval of its length, was reported as
+  // a discord at a distance PAA had made up (sin(2 * pi * (0:599) / 50), w 50: 203-452
+  // at 0.1418). Zero-coverage runs (rule_id -1) stay candidates; such a run rarely has
+  // a twin of its length. It remains a neighbour of the other candidates either way.
+  std::vector<char> eligible(intervals.size(), 1);
+  {
+    // per length, the smallest and largest start
+    std::unordered_map<int, std::pair<int, int>> start_range;
+    for (const rule_interval& iv : intervals) {
+      int len = iv.end - iv.start;
+      auto it = start_range.find(len);
+      if (it == start_range.end()) {
+        start_range.emplace(len, std::make_pair(iv.start, iv.start));
+      } else {
+        it->second.first = std::min(it->second.first, iv.start);
+        it->second.second = std::max(it->second.second, iv.start);
+      }
+    }
+    for (unsigned i = 0; i < intervals.size(); i++) {
+      const rule_interval& iv = intervals[i];
+      if (iv.rule_id < 0) {
+        continue;
+      }
+      int len = iv.end - iv.start;
+      int zone_start = std::max(0, iv.start - len);
+      const std::pair<int, int>& r = start_range.at(len);
+      eligible[i] = (r.first < zone_start || r.second >= iv.end) ? 1 : 0;
+    }
+  }
 
   // from here on we'll be calling find best discord...
   std::unordered_set<int> global_visited_positions;
@@ -864,10 +942,12 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
 
     rra_discord_record d = find_best_rra_discord(&ts, w_size, &grammar,
                               &indexes, &intervals, &global_visited_positions, n_threshold,
-                              &znorm_windows, seed, span_cache_ptr);
+                              &znorm_windows, &eligible, seed, span_cache_ptr);
     // Rcout << d.nn_distance;
 
-    if(d.nn_distance<0){
+    // no candidate left (-1), or the best one has a copy elsewhere up to round-off
+    // (DISCORD_TOLERANCE): stop, as GrammarViz's RRAValidation.isValidDiscord does
+    if(!(d.nn_distance >= DISCORD_TOLERANCE)){
       break;
     }
     discords.push_back(d);
@@ -895,6 +975,12 @@ Rcpp::DataFrame find_discords_rra(NumericVector series, int w_size, int paa_size
 //   tend = std::chrono::system_clock::now();
 //   elapsed_seconds = tend - tstart;
 //   std::cout << "discord found in: " << elapsed_seconds.count() << "s\n";
+
+  if (discords.empty()) {
+    // no candidate is eligible (see above), or none is at 1e-9 or more from its neighbour
+    Rcpp::warning("find_discords_rra() found no discord: no candidate is eligible, or none "
+                  "has a distance of at least 1e-9 to a neighbour outside its exclusion band");
+  }
 
   // make results
   std::vector<int> rule_ids;

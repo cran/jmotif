@@ -1,8 +1,72 @@
+# jmotif 1.4.0
+
+In this section, jmotif-sax and saxpy mean jmotif-sax 2.1.0 and saxpy 2.2.0.
+
+## Results change
+
+* `NaN` and `NA` are interpolated, as in jmotif-sax and saxpy, in every SAX,
+  word-bag and discord function but `znorm()` and `paa()`, and by the new
+  `interpolate_nan()`. `NA` padding now adds words: bag each series without its
+  padding and add the counts (#64, #65).
+* A window whose standard deviation is below `n_threshold`, or `NaN`, becomes
+  zeros, as in jmotif-sax: the middle letter of an odd alphabet, the one above
+  the middle breakpoint of an even one. 1.3.3 left a flat window unchanged and
+  gave `NaN` for a `NaN` deviation (#53).
+* SAX breakpoints, also in `alphabet_to_cuts()`, are the correctly rounded
+  normal quantiles: 4 of 12 million random-walk words change (#65, #67).
+* The discord searches stop before a discord whose nearest-neighbor distance
+  is below 1e-9, as in jmotif-sax and saxpy (#64).
+* `str_to_repair_grammar()` replaces digrams left to right and breaks ties by
+  the leftmost occurrence, as saxpy does; most grammars change, and RRA results
+  with them (#54).
+* RRA reports a rule interval only if an interval of its length starts outside
+  its exclusion zone, as saxpy does and GrammarViz does not (#66).
+* The discord searches' visit order no longer depends on the C++ library:
+  seeded `distance_calls` agree on Linux and macOS, and HOT-SAX and RRA counts
+  change. Discords and `nn_distance` do not, but exact RRA ties may swap (#68).
+
+## Now an error
+
+* In every function that fills `NaN`: a series with no valid value, an
+  infinite value, or an interpolated value that overflows (#64, #65, #67).
+* A z-normalization threshold that is not finite and > 0 (#57, #64).
+* An `nr_strategy` other than `"none"`, `"exact"` or `"mindist"`; `"EXACT"`, for
+  one, meant `"none"` (#66).
+* `w_size`, `paa_size`, `a_size` or `discords_num` out of range or `NA`; the
+  error names the argument. Non-integer values are still truncated (#52, #65,
+  #66).
+* Duplicate bag names or negative or non-whole counts in `bags_to_tfidf()`,
+  and a negative, `NaN` or `NA` limit in `early_abandoned_dist()` (#66, #67).
+
+## Interface changes
+
+* Rcpp moves from Depends to Imports: scripts that call Rcpp after
+  `library(jmotif)` need `library(Rcpp)` (#66).
+* `str_to_repair_grammar()` returns the right-hand side as `rule_string`; it
+  repeated the rule name (#66).
+* The discord searches warn when they find no discord, and `subseries()` names
+  a reversed or `NA` bound in its error (#52, #65, #66, #67).
+* The C++ header `inst/include/jmotif.h` changed its RePair queue classes and
+  declares new functions and `DISCORD_TOLERANCE` (#52 to #68).
+
+## Fixes
+
+* RRA compares a candidate with every interval outside its exclusion zone,
+  places zero-coverage runs in series coordinates and keeps a run that reaches
+  the end. It no longer fails with `vector::_M_range_check` or reports
+  `nn_distance` 1.797693e+308; results change (#52, #65).
+* `min_dist()` returns jmotif-sax's MINDIST; it squared the table twice and read
+  only the first letter of a string (#52, #65).
+* The C++ code no longer fuses multiply-adds: arm64 and x86-64 builds agree in
+  every search tested, and near-tied discords can move on arm64 (#58, #59).
+
+Audit evidence, with numbers and reproductions: <https://github.com/jMotif/jmotif-R/blob/master/notes/audit-2026-12.md>
+
 # jmotif 1.3.3
 
 * **Fixed:** `find_discords_hotsax()` and `find_discords_brute_force()` now consider
   the last window (start `n - w`), which was skipped both as a candidate and as a
-  nearest neighbour. Results now match saxpy's exact brute force on 300 random-walk
+  nearest neighbor. Results now match saxpy's exact brute force on 300 random-walk
   cases (was 13 mismatches for each).
 * **Faster:** `find_discords_rra()` z-normalizes each grammar span once per
   compared length for the whole search, instead of on every distance call; spans
@@ -77,7 +141,7 @@
     final break is now snapped to len, matching the saxpy / Java fractional PAA.
   NOTE: all three are behavioral changes -- SAX words for windows whose
   normalized PAA values fall near a breakpoint may differ from 1.2.x output.
-* HOT-SAX and brute-force discord discovery now measure the nearest-neighbour
+* HOT-SAX and brute-force discord discovery now measure the nearest-neighbor
   distance on Z-NORMED windows (the SAX premise of shape similarity):
   - find_discords_hotsax: the three internal _znorm() calls had been left
     commented out, so distances were computed on RAW subsequences -- it reported
@@ -97,7 +161,7 @@
 * Fixed CRAN WARN issue by removing C++ requirement from description
 
 # Version 1.2.0
-* Fixed blocking C++ issues with RcppArmaddillo 
+* Fixed blocking C++ issues with RcppArmadillo 
 * Removed hard requirement for C++ 11
 * Fixed R exports into the namespace
 * Fixed occasional RRA discord exception when hitting outside of interval
@@ -113,9 +177,12 @@
 # Version 1.0.3
 * Fixed vector overruns in RRA.
 
-# Version 1.0.2.9000
+# Version 1.0.2.900
 
 * Pre-release development version.
+
+* (Correction, 2026-12-03: this heading read 1.0.2.9000. CRAN published this
+  release as 1.0.2.900 on 2016-06-09.)
 
 * Added the Re-Pair grammatical inference algorithm implementation.
 

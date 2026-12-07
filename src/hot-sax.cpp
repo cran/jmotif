@@ -1,7 +1,8 @@
 #include <jmotif.h>
 //
 
-discord_record find_best_discord_hotsax(std::vector<double>* ts, int w_size, double n_threshold,
+// the windows come z-normalized in znorms, so no threshold is needed here
+discord_record find_best_discord_hotsax(std::vector<double>* ts, int w_size,
           std::vector<std::vector<double>>* znorms,
           std::unordered_map<std::string, std::vector<int>>* word2indexes,
           std::multimap<int, std::string>* ordered_words, VisitRegistry* globalRegistry,
@@ -122,16 +123,24 @@ discord_record find_best_discord_hotsax(std::vector<double>* ts, int w_size, dou
 //' Usually works the best with lower sizes of discretization parameters: PAA and Alphabet.
 //'
 //' @param ts the input timeseries.
+//' An infinite value is an error; \code{NaN} and \code{NA} are imputed first; see
+//' \code{\link{interpolate_nan}}.
 //' @param w_size the sliding window size.
 //' @param paa_size the PAA size.
 //' @param a_size the alphabet size.
-//' @param n_threshold the normalization threshold.
-//' @param discords_num the number of discords to report.
+//' @param n_threshold the z-normalization threshold, a finite number > 0; see
+//' \code{\link{znorm}}. 0, a negative value, \code{Inf}, \code{NaN} or \code{NA} is an
+//' error.
+//' @param discords_num the number of discords to report. The search returns fewer when
+//' it reaches a discord whose nearest-neighbor distance is below 1e-9: such a pattern
+//' repeats up to floating-point round-off and is no anomaly, so it and every later
+//' discord are left out. jmotif-sax 2.1.0 (Java) and saxpy 2.2.0 use the same tolerance. When no
+//' discord is left, the result is an empty data frame and a warning says so.
 //' @param seed the random seed for the random-search visit order; a negative
 //' value (the default) leaves it non-reproducible, a non-negative value makes
-//' the search trajectory (and its distance-call count) reproducible on one platform. The order comes from the C++ standard library's
-//' \code{std::shuffle}, whose algorithm differs between libraries, so the
-//' trajectory and call count differ between, e.g., Linux and macOS.
+//' the search trajectory (and its distance-call count) reproducible. The order is a Fisher-Yates shuffle over
+//' the raw output of \code{std::mt19937}, whose values the C++ standard fixes; it does not
+//' use \code{std::shuffle} or hash-table iteration, which differ between C++ libraries.
 //' The reported discords are identical either way.
 //' @useDynLib jmotif
 //' @export
@@ -148,7 +157,11 @@ Rcpp::DataFrame find_discords_hotsax(NumericVector ts, int w_size, int paa_size,
                                       int a_size, double n_threshold, int discords_num,
                                       int seed = -1) {
 
-  std::vector<double> series = Rcpp::as< std::vector<double> > (ts);
+  _check_window_sax(ts.length(), w_size, paa_size, a_size);
+  _check_discords_num(discords_num);
+  _check_threshold(n_threshold, "n_threshold");
+
+  std::vector<double> series = _interpolate_nan(Rcpp::as< std::vector<double> > (ts), "'ts'");
 
   // first step - fill in these maps which are the direct and inverse indices
   // of sax words and their positions
@@ -179,10 +192,16 @@ Rcpp::DataFrame find_discords_hotsax(NumericVector ts, int w_size, int paa_size,
 
   // this is a magic array map that is ordered by the words frequency
   //
+  // Words of equal frequency keep the order of their first occurrence: idx2word is a
+  // std::map, so this loop visits positions in order. It used to iterate word2indexes,
+  // whose order depends on the standard library's hash table (libstdc++ and libc++
+  // differ), and that order fed the outer loop and the distance-call count.
   std::multimap<int, std::string> ordered_words;
-  for(std::unordered_map<std::string, std::vector<int> >::iterator it = word2indexes.begin();
-      it != word2indexes.end(); ++it) {
-    ordered_words.insert(std::make_pair( (it->second).size(), it->first));
+  for (std::map<int, std::string>::iterator it = idx2word.begin(); it != idx2word.end(); ++it) {
+    const std::vector<int>& occ = word2indexes.at(it->second);
+    if (occ.front() == it->first) {
+      ordered_words.insert(std::make_pair((int) occ.size(), it->second));
+    }
   }
 
   // ------------- discords finding -------------------------------------------------------
@@ -209,9 +228,10 @@ Rcpp::DataFrame find_discords_hotsax(NumericVector ts, int w_size, int paa_size,
   while(discord_counter < discords_num){
 
     discord_record rec = find_best_discord_hotsax(&series,
-                            w_size, n_threshold, &znorms, &word2indexes, &ordered_words, &registry, seed);
+                            w_size, &znorms, &word2indexes, &ordered_words, &registry, seed);
 
-    if(rec.nn_distance == 0 || rec.index == -1){ break; }
+    // no candidate left, or the best one repeats up to round-off (DISCORD_TOLERANCE)
+    if(rec.index == -1 || rec.nn_distance < DISCORD_TOLERANCE){ break; }
 
     positions.push_back(rec.index);
     distances.push_back(rec.nn_distance);
@@ -230,6 +250,12 @@ Rcpp::DataFrame find_discords_hotsax(NumericVector ts, int w_size, int paa_size,
 
     registry.markVisited(start, end);
     discord_counter = discord_counter + 1;
+  }
+
+  // the warning find_discords_rra() gives, word for word
+  if (positions.empty()) {
+    Rcpp::warning("find_discords_hotsax() found no discord: no candidate has a "
+                  "distance of at least 1e-9 to a neighbour outside its exclusion band");
   }
 
   // make results

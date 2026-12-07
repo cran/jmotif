@@ -4,11 +4,44 @@
 //#include <RcppArmadillo.h>
 #include <vector>
 #include <deque>
+#include <set>
 #include <random>
 #include <Rcpp.h>
 using namespace Rcpp;
 // Enable C++11 via this plugin (Rcpp 0.10.3 or later)
 // [[Rcpp::plugins("cpp14")]]
+
+// No floating-point contraction (fused multiply-add) in jmotif's own code, so that
+// distances match jmotif-sax (Java) bit for bit on every platform. R CMD check warns
+// about -ffp-contract=off in Makevars, so the guard lives in the source. clang fuses
+// only within one expression by default, so the sources keep each product in its own
+// statement. gcc also fuses across statements (-ffp-contract=fast in GNU mode) on
+// targets with FMA, such as arm64, hence the gcc pragma. The clang pragma keeps clang
+// from fusing a + b * c should an edit write one in a single expression again.
+//
+// src/Makevars defines JMOTIF_BUILDING, so the pragmas apply only while jmotif itself is
+// compiled, not in a package that includes this header through LinkingTo: jmotif.
+// Both apply to every function defined after this point in the translation unit:
+// jmotif's own code, and the code of any header first included after jmotif.h. That
+// means a std header a .cpp file includes below jmotif.h, unless Rcpp.h or the headers
+// above already included it (with gcc 13 and Rcpp 1.1: <chrono> in repair.cpp and
+// rra.cpp, <memory> in sax.cpp). Functions defined in Rcpp.h and in the headers above
+// keep the command-line options.
+#if defined(JMOTIF_BUILDING) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize ("fp-contract=off")
+#endif
+#if defined(JMOTIF_BUILDING) && defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+
+//
+// A discord whose nearest-neighbour distance is below this value (strictly less) is not
+// reported: a distance that small is floating-point round-off between two copies of one
+// pattern, so the pattern repeats and is no anomaly. Brute force, HOT-SAX and RRA stop at
+// the first such discord and return the ones found before it. jmotif-sax (Java) and saxpy
+// use the same value.
+//
+const double DISCORD_TOLERANCE = 1e-9;
 
 //
 // Define the letters array
@@ -77,6 +110,11 @@ struct discord_record {
   double nn_distance;
   int dist_calls;
 };
+//
+// Shuffles [first, first + n) with Fisher-Yates over raw std::mt19937 output, whose values
+// the C++ standard fixes; std::shuffle's algorithm is not fixed, so libstdc++ and libc++ gave
+// different orders for one seed. Used by VisitRegistry and by RRA's random phase.
+void _fisher_yates(int* first, size_t n, std::mt19937& g);
 //
 class VisitRegistry {
 public:
@@ -177,37 +215,29 @@ class repair_digram {
 public:
   std::string digram;
   int freq;
-  repair_digram(const std::string str, int index);
+  int first; // position of the leftmost occurrence in the current string
+  repair_digram(const std::string str, int frequency, int first_occurrence);
 };
 
-//
-// the priority queue (a dobly-linked list) node
-//
-class repair_pqueue_node {
-public:
-  repair_pqueue_node* prev;
-  repair_pqueue_node* next;
-  repair_digram* payload;
-  repair_pqueue_node() {
-    payload = nullptr;
-    prev = nullptr;
-    next = nullptr;
-  }
-  repair_pqueue_node(repair_digram* d) {
-    payload = d;
-    prev = nullptr;
-    next = nullptr;
+// orders the digrams of one frequency by their leftmost occurrence (the digram
+// string only breaks ties that cannot occur: two digrams never start at one position)
+struct repair_digram_order {
+  bool operator()(const repair_digram* a, const repair_digram* b) const {
+    if (a->first != b->first) {
+      return a->first < b->first;
+    }
+    return a->digram < b->digram;
   }
 };
 
 //
 // Arena/object pool for the RePair working objects.
 //
-// Every symbol/record/guard/rule/digram/pqueue-node the grammar inference allocates was
+// Every symbol/record/guard/rule/digram the grammar inference allocates was
 // previously `new`'d and NEVER freed -- a leak that is benign for a single one-shot call
 // but accumulates (20x big_none peaked ~397 MB RSS). The pool owns all of them in
 // std::deque containers (NOT std::vector: the algorithm holds raw pointers --
-// r0[i]->next, rule->first/second, pqueue links -- across many later allocations, and
+// r0[i]->next, rule->first/second, queue entries -- across many later allocations, and
 // deque guarantees stable element addresses where vector realloc would dangle them).
 // A single pool, declared as the FIRST local of _str_to_repair_grammar, is destroyed
 // LAST (after the result is built), freeing everything in one shot on every exit path
@@ -220,7 +250,6 @@ public:
   std::deque<repair_guard> guards;
   std::deque<repair_rule> rules;
   std::deque<repair_digram> digrams;
-  std::deque<repair_pqueue_node> nodes;
   repair_symbol* new_symbol(const std::string& str, int index) {
     symbols.emplace_back(str, index);
     return &symbols.back();
@@ -237,45 +266,34 @@ public:
     rules.emplace_back();
     return &rules.back();
   }
-  repair_digram* new_digram(const std::string& str, int freq) {
-    digrams.emplace_back(str, freq);
+  repair_digram* new_digram(const std::string& str, int freq, int first) {
+    digrams.emplace_back(str, freq, first);
     return &digrams.back();
-  }
-  repair_pqueue_node* new_node(repair_digram* d) {
-    nodes.emplace_back(d);
-    return &nodes.back();
   }
 };
 
 //
 // the priority queue taking care about repair digrams ordering.
 //
-// Bucketed (count-indexed) design (Larsson-Moffat): buckets[f] heads a doubly-linked
-// list of every digram whose frequency is exactly f; max_count tracks the highest
-// non-empty bucket. Max-select (dequeue) is an O(1) array index + downward scan past
-// empties; every +/-1 frequency change is an O(1) unlink + push-front. This replaces
-// the previous frequency-sorted single linked list whose enqueue / update did O(Q)
-// linear band-walks. The `nodes` map (digram -> node) is retained for O(1) locate.
-//
-// Order discipline (preserves rule numbering): push-FRONT within a bucket reproduces
-// the previous list's LIFO-within-band order exactly for the seed pass (pure enqueues),
-// so the dequeue order -- hence rule-id assignment -- is unchanged.
+// Bucketed by count (Larsson-Moffat): buckets[f] holds every digram whose frequency is
+// exactly f, ordered by its leftmost occurrence in the current string; max_count is the
+// highest non-empty bucket. dequeue() returns the most frequent digram and, among equally
+// frequent ones, the one that occurs first. The order no longer depends on hash-table
+// iteration, which differs between C++ standard libraries.
 //
 class repair_priority_queue {
 public:
-  std::vector<repair_pqueue_node*> buckets; // buckets[freq] -> head of that freq's list
-  int max_count;                            // highest non-empty bucket index
-  std::unordered_map<std::string, repair_pqueue_node*> nodes; // fastmap <digram> -> <node>
-  repair_pool* pool;                        // arena that owns the queue's nodes (not owned here)
+  std::vector<std::set<repair_digram*, repair_digram_order>> buckets;
+  int max_count;                                        // highest non-empty bucket index
+  std::unordered_map<std::string, repair_digram*> nodes; // <digram> -> <queued record>
   repair_priority_queue() {
     max_count = 0;
-    pool = nullptr;
   }
   repair_digram* enqueue(repair_digram* digram);
   repair_digram* dequeue();
-  repair_digram* update_digram_frequency(std::string *digram_string, int new_value);
+  repair_digram* update_digram_frequency(std::string *digram_string, int new_value,
+                                         int new_first);
   bool contains_digram(std::string *digram_string);
-  void remove_node(repair_pqueue_node* node);
   std::string to_string();
 };
 
@@ -318,6 +336,8 @@ NumericVector col_means(NumericMatrix m);
 //
 NumericVector subseries(NumericVector ts, int start, int end);
 //
+NumericVector interpolate_nan(NumericVector ts);
+//
 int armaRand();
 
 // internal high performance computing
@@ -325,6 +345,7 @@ int armaRand();
 std::vector<double> _alphabet_to_cuts(int a_size);
 int _count_spaces(std::string *s);
 double _mean(std::vector<double> *ts, int *start, int *end);
+double _stdev_pop(const double* x, int n, double mean);
 std::vector<double> _znorm(const std::vector<double>& ts, double threshold);
 void _znorm_slice(const std::vector<double>& ts, int start, int end,
                   double threshold, std::vector<double>& out);
@@ -335,6 +356,12 @@ double _euclidean_dist(std::vector<double>* seq1, std::vector<double>* seq2);
 double _early_abandoned_dist(std::vector<double>* seq1, std::vector<double>* seq2,
                              double upper_limit);
 std::vector<double> _subseries(std::vector<double>* ts, int start, int end);
+// stop() at the first infinite value: "series must be finite, got Inf at index N" + where
+void _check_finite(const std::vector<double>& ts, const std::string& where = "");
+// a copy of ts with NaN and NA imputed (see interpolate_nan), after _check_finite(ts, where);
+// label names the series in the error raised when it holds no other value
+std::vector<double> _interpolate_nan(const std::vector<double>& ts, const std::string& label,
+                                     const std::string& where = "");
 //
 std::string _series_to_string(std::vector<double> ts, int a_size);
 bool _is_equal_mindist(std::string a, std::string b);
@@ -342,5 +369,16 @@ bool _is_equal_mindist(std::string a, std::string b);
 std::unordered_map<int, std::string> _sax_via_window(
     const std::vector<double>& ts, int w_size, int paa_size, int a_size,
     std::string nr_strategy, double n_threshold);
+//
+// argument checks for the sliding-window entry points (stop() on failure)
+void _check_window(int series_length, int w_size);
+void _check_window_sax(int series_length, int w_size, int paa_size, int a_size);
+void _check_discords_num(int discords_num);
+void _check_threshold(double threshold, const char* name);
+void _check_nr_strategy(CharacterVector nr_strategy);
+void _check_chunking(int series_length, int paa_size, int a_size);
+void _check_alphabet_size(int a_size);
+// a double as R prints it in an error message: NA, NaN, Inf, -Inf, or printf's %g
+std::string _format_double(double value);
 
 #endif

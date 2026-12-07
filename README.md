@@ -2,8 +2,7 @@
 
 [![R-CMD-check](https://github.com/jMotif/jmotif-R/actions/workflows/devcheck.yml/badge.svg)](https://github.com/jMotif/jmotif-R/actions/workflows/devcheck.yml)
 [![CRAN](https://www.r-pkg.org/badges/version/jmotif)](https://cran.r-project.org/package=jmotif)
-[![coverage](https://codecov.io/gh/jMotif/jmotif-R/graph/badge.svg?branch=master)](https://app.codecov.io/github/jMotif/jmotif-R?branch=master)
-[![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
+[![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](https://cran.r-project.org/web/licenses/GPL-2)
 [![downloads](https://cranlogs.r-pkg.org/badges/jmotif?color=brightgreen)](https://www.r-pkg.org/pkg/jmotif)
 
 `jmotif` is an R package, with its core written in C++ through Rcpp, for time series
@@ -18,23 +17,32 @@ released under GPL-2 and implements:
  * **[SAX-VSM](https://github.com/jMotif/jmotif-R#50-sax-vsm-classifier)**, interpretable time series classification, and its parameter optimization
  * **[RePair](https://github.com/jMotif/jmotif-R#71-grammatical-inference-with-repair)**, grammatical inference
  * **[Rule density curve](https://github.com/jMotif/jmotif-R#80-rule-density-curve)**, approximate variable-length anomaly discovery based on grammatical compression (an approximation of [Kolmogorov complexity](https://en.wikipedia.org/wiki/Kolmogorov_complexity))
- * **[RRA](https://github.com/jMotif/jmotif-R#90-rare-rule-anomaly-algorithm)** (Rare Rule Anomaly), exact variable-length anomaly discovery based on grammatical compression
+ * **[RRA](https://github.com/jMotif/jmotif-R#90-rare-rule-anomaly-algorithm)** (Rare Rule Anomaly), variable-length anomaly discovery based on grammatical compression, exact over its candidate subsequences
 
 **Also in:** Java ([SAX](https://github.com/jMotif/SAX)) · Python ([saxpy](https://pypi.org/project/saxpy/)) — related: [GI](https://github.com/jMotif/GI), [SAX-VSM](https://github.com/jMotif/sax-vsm_classic), [GrammarViz](https://github.com/GrammarViz2/grammarviz2_src), [conformance tests](https://github.com/jMotif/jmotif-conformance)
 
 ## Install
 
-From CRAN:
+From CRAN (version 1.4.0):
 
 ```r
 install.packages("jmotif")
 ```
 
-The development version from GitHub, which may hold changes not yet on CRAN (see [NEWS.md](NEWS.md)):
+The development version, with any changes after 1.4.0 (see [NEWS.md](NEWS.md)), installs
+from GitHub:
 
 ```r
 install.packages("remotes")
 remotes::install_github("jMotif/jmotif-R")
+```
+
+Installing from GitHub compiles the package's C++ code, so it needs a C++ toolchain: Rtools on Windows, the Xcode command line tools on macOS.
+
+The examples below also use these packages from CRAN:
+
+```r
+install.packages(c("ggplot2", "scales", "dplyr", "cvTools", "nloptr", "gridExtra"))
 ```
 
 Then load the package:
@@ -43,9 +51,11 @@ Then load the package:
 library(jmotif)
 ```
 
+Each example below runs on its own in a fresh R session after `library(jmotif)`.
+
 ## 1.0 Time series z-normalization
 
-z-normalization (`znorm(ts, threshold)`) is a common preprocessing step in time series pattern mining (Goldin and Kanellakis [1]). It removes offset and scale, so that later steps compare the shape of the series.
+z-normalization (`znorm(ts, threshold)`) is a common preprocessing step in time series pattern mining (Goldin and Kanellakis [1]). It removes offset and scale, so that later steps compare the shape of the series. When the standard deviation of the series is below `threshold`, `znorm()` returns zeros instead, so that noise in a flat stretch is not amplified; jmotif-sax 2.1.0 (Java) does the same. `threshold` must be a finite number greater than 0: `znorm()`, and every function that takes `n_threshold`, stops with an error at 0, below 0, at `Inf`, at `NaN` or at `NA`.
 
 ```r
 x = seq(0, pi*4, 0.02)
@@ -93,9 +103,19 @@ The SAX transform (`series_to_string(ts, a_size)`) discretizes a sequence of rea
 
 SAX usually follows PAA. The result is a short symbolic representation that keeps much of the structure of the series and supports indexing in symbolic space. In practice, time series are z-normalized before PAA and SAX; this small example skips that step.
 
-The figure below shows the PAA+SAX procedure: the 8-point series from the previous section becomes a 3-point PAA representation, and a 3-letter alphabet turns the PAA values into letters. The code adds the breakpoints to the PAA plot:
+The figure below shows the PAA+SAX procedure: the 8-point series from the previous section becomes a 3-point PAA representation, and a 3-letter alphabet turns the PAA values into letters. The code redraws the PAA plot and adds the breakpoints:
 
 ```r
+# the PAA plot from section 2.0
+y = c(-1, -2, -1, 0, 2, 1, 1, 0)
+y_paa3 = paa(y, 3)
+plot(y, type="l", col="blue", main="8-points time series, its PAA transform, and SAX breakpoints")
+points(y, pch=16, lwd=5, col="blue")
+abline(v=c(1,1+7/3,1+7/3*2,8), lty=3, lwd=2, col="gray50")
+segments(c(1,1+7/3,1+7/3*2), y_paa3, c(1+7/3,1+7/3*2,8), y_paa3, lwd=1, col="red")
+points(x=c(1,1+7/3,1+7/3*2)+7/3/2, y=y_paa3, col="red", pch=23, lwd=5)
+
+# the breakpoints for a 3-letter alphabet
 y <- seq(-2,2, length=100)
 x <- dnorm(y, mean=0, sd=1)
 lines(x,y, type="l", lwd=5, col="magenta")
@@ -103,21 +123,42 @@ abline(h = alphabet_to_cuts(3)[2:3], lty=2, lwd=2, col="magenta")
 text(0.7,-1,"a",cex=2,col="magenta")
 text(0.7, 0,"b",cex=2,col="magenta")
 text(0.7, 1,"c",cex=2,col="magenta")
+```
 
-> series_to_string(y_paa3, 3)
-[1] "acc"
+The SAX transform of the PAA values:
 
-> series_to_chars(y_paa3, 3)
-[1] "a" "c" "c"
+```r
+y_paa3 = paa(c(-1, -2, -1, 0, 2, 1, 1, 0), 3)
+
+series_to_string(y_paa3, 3)
+# [1] "acc"
+
+series_to_chars(y_paa3, 3)
+# [1] "a" "c" "c"
 ```
 
 ![an application of SAX transform (3 letters word size and 3 letters alphabet size) to an 8 points time series ](https://raw.githubusercontent.com/jMotif/jmotif-R/master/inst/site/fig_sax83.png)
 
 ## 4.0 Time series SAX transform via sliding window
 
-SAX can also be applied to the subsequences extracted with a sliding window (`sax_via_window(ts, w_size, paa_size, a_size, nr_strategy, n_threshold)`). SAX-VSM uses this technique to convert a time series into a bag of words. The `nr_strategy` argument selects numerosity reduction: `"exact"` drops a word identical to the previous one, `"mindist"` drops a word whose MINDIST to the previous one is zero, and any other value keeps every word.
+SAX can also be applied to the subsequences extracted with a sliding window (`sax_via_window(ts, w_size, paa_size, a_size, nr_strategy, n_threshold)`). SAX-VSM uses this technique to convert a time series into a bag of words. The `nr_strategy` argument selects numerosity reduction: `"exact"` drops a word identical to the previous one, `"mindist"` drops a word whose MINDIST to the previous one is zero, and `"none"` keeps every word. Any other value is an error.
 
-To process a set of time series of uneven length, pad the shorter series with `NA` in the input data frame (list). The sliding window moves left to right; when an `NA` enters its right edge, processing of the current series stops and continues with the next one.
+Every function that takes a series imputes `NaN` and `NA` first, by the rule of jmotif-sax 2.1.0 (Java) and saxpy 2.2.0 (`interpolate_nan()`): a run of them is filled by a straight line between its neighbors, and leading or trailing ones take the nearest value. `znorm()` and `paa()` do not impute.
+
+When series of uneven length are padded with `NA`, the padding is imputed with the last value of each series and adds words. Instead, convert each series without its padding and add the counts. A series shorter than the window is an error, so leave it out:
+
+```r
+data("CBF")
+padded <- CBF[["data_train"]][CBF[["labels_train"]] == 1, ]
+padded[1, 101:128] <- NA  # two series of 100 and 80 points, padded to 128
+padded[2, 81:128] <- NA
+series <- lapply(seq_len(nrow(padded)), function(i) padded[i, !is.na(padded[i, ])])
+series <- Filter(function(s) length(s) >= 60, series)
+bags <- lapply(series, series_to_wordbag, 60, 6, 6, "exact", 0.01)
+bag <- aggregate(counts ~ words, data = do.call(rbind, bags), FUN = sum)
+sum(bag$counts)
+# [1] 395
+```
 
 ## 5.0 SAX-VSM classifier
 
@@ -131,19 +172,22 @@ data("CBF")
 `CBF` is a list of four elements, the train and test sets and their labels:
 
 ```r
-> str(CBF)
-List of 4
- $ labels_train: num [1:30] 1 1 1 3 2 2 1 3 2 1 ...
- $ data_train  : num [1:30, 1:128] -0.464 -0.897 -0.465 -0.187 -1.136 ...
- $ labels_test : num [1:900] 2 2 1 2 2 3 1 3 2 3 ...
- $ data_test   : num [1:900, 1:128] -1.517 -0.703 -1.412 -0.955 -1.449 ...
+data("CBF")
+str(CBF)
+# List of 4
+#  $ labels_train: num [1:30] 1 1 1 3 2 2 1 3 2 1 ...
+#  $ data_train  : num [1:30, 1:128] -0.464 -0.897 -0.465 -0.187 -1.136 ...
+#  $ labels_test : num [1:900] 2 2 1 2 2 3 1 3 2 3 ...
+#  $ data_test   : num [1:900, 1:128] -1.517 -0.703 -1.412 -0.955 -1.449 ...
 ```
 
 ### 5.1 Pre-processing and bags of words construction
 
-First, `manyseries_to_wordbag` turns each class of the training data into a bag of words: it z-normalizes each time series, converts it into SAX words, and adds the words to the bag:
+First, `manyseries_to_wordbag` turns each class of the training data into a bag of words: it z-normalizes each time series, converts it into SAX words, and adds the words to the bag. Each bag is a two-column data frame:
 
 ```r
+data("CBF")
+
 # set the discretization parameters
 #
 w <- 60 # the sliding window size
@@ -155,70 +199,84 @@ a <- 6  # the SAX alphabet size
 cylinder <- manyseries_to_wordbag(CBF[["data_train"]][CBF[["labels_train"]] == 1,], w, p, a, "exact", 0.01)
 bell <- manyseries_to_wordbag(CBF[["data_train"]][CBF[["labels_train"]] == 2,], w, p, a, "exact", 0.01)
 funnel <- manyseries_to_wordbag(CBF[["data_train"]][CBF[["labels_train"]] == 3,], w, p, a, "exact", 0.01)
-```
 
-Each bag is a two-column data frame:
-
-```r
-> head(cylinder)
-   words counts
-1 aabeee      1
-2 aabeef      1
-3 aabfee      1
-4 aaceee      6
-5 aaceef      1
-6 aacfee      1
+head(cylinder)
+#    words counts
+# 1 aabeee      1
+# 2 aabeef      1
+# 3 aabfee      1
+# 4 aaceee      6
+# 5 aaceef      1
+# 6 aacfee      1
 ```
 
 ### 5.2 `TF*IDF` weighting
 
-Next, `bags_to_tfidf` computes the `TF*IDF` weights. Its single argument is a list of word bags _named_ by class label:
+Next, `bags_to_tfidf` computes the `TF*IDF` weights. Its single argument is a list of word bags _named_ by class label. The result is a data frame of four variables: the words that matter in `TF*IDF` terms (those absent from at least one bag) and their weight for each class. The first lines of this and the following examples rebuild the bags from 5.1:
 
 ```r
+# the bags from 5.1
+data("CBF")
+w <- 60; p <- 6; a <- 6
+class_bag <- function(l) manyseries_to_wordbag(CBF[["data_train"]][CBF[["labels_train"]] == l,], w, p, a, "exact", 0.01)
+cylinder <- class_bag(1); bell <- class_bag(2); funnel <- class_bag(3)
+
 # compute tf*idf weights for three bags
 #
 tfidf = bags_to_tfidf( list("cylinder" = cylinder, "bell" = bell, "funnel" = funnel) )
-```
 
-The result is a data frame of four variables: the words that matter in `TF*IDF` terms (those absent from at least one bag) and their weight for each class:
-
-```r
-> tail(tfidf)
-     words cylinder bell funnel
-658 ffdbab 0.000000    0 0.7615
-659 ffdbbb 1.968449    0 0.0000
-660 ffdcaa 0.000000    0 0.7615
-661 ffdcba 0.000000    0 0.7615
-662 ffeabb 0.761500    0 0.0000
-663 ffebbb 1.523000    0 0.0000
+tail(tfidf)
+#      words cylinder bell funnel
+# 658 ffdbab 0.000000    0 0.7615
+# 659 ffdbbb 1.968449    0 0.0000
+# 660 ffdcaa 0.000000    0 0.7615
+# 661 ffdcba 0.000000    0 0.7615
+# 662 ffeabb 0.761500    0 0.0000
+# 663 ffebbb 1.523000    0 0.0000
 ```
 
 Sorting the table shows which patterns contribute most to a class:
 
 ```r
-> library(dplyr)
-> head(arrange(tfidf, desc(cylinder)))
-   words cylinder bell funnel
-1 aaeeee 2.413898    0      0
-2 aadeee 2.284500    0      0
-3 abeeee 2.284500    0      0
-4 addddd 2.284500    0      0
-5 cccddd 2.284500    0      0
-6 eeeeaa 2.284500    0      0
+library(dplyr)
 
-> head(arrange(tfidf, desc(funnel)))
-   words cylinder bell   funnel
-1 fedcba        0    0 2.817885
-2 fedbba        0    0 2.284500
-3 adfecb        0    0 1.968449
-4 afedcb        0    0 1.968449
-5 fdcbcc        0    0 1.968449
-6 abfedc        0    0 1.768148
+# the tf*idf weights from 5.2
+data("CBF")
+w <- 60; p <- 6; a <- 6
+class_bag <- function(l) manyseries_to_wordbag(CBF[["data_train"]][CBF[["labels_train"]] == l,], w, p, a, "exact", 0.01)
+tfidf = bags_to_tfidf( list("cylinder" = class_bag(1), "bell" = class_bag(2), "funnel" = class_bag(3)) )
+
+head(arrange(tfidf, desc(cylinder)))
+#    words cylinder bell funnel
+# 1 aaeeee 2.413898    0      0
+# 2 aadeee 2.284500    0      0
+# 3 abeeee 2.284500    0      0
+# 4 addddd 2.284500    0      0
+# 5 cccddd 2.284500    0      0
+# 6 eeeeaa 2.284500    0      0
+
+head(arrange(tfidf, desc(funnel)))
+#    words cylinder bell   funnel
+# 1 fedcba        0    0 2.817885
+# 2 fedbba        0    0 2.284500
+# 3 adfecb        0    0 1.968449
+# 4 afedcb        0    0 1.968449
+# 5 fdcbcc        0    0 1.968449
+# 6 abfedc        0    0 1.768148
 ```
 
 The weights can also be plotted on the data:
 
 ```r
+library(ggplot2)
+library(scales)
+
+# the tf*idf weights from 5.2
+data("CBF")
+w <- 60; p <- 6; a <- 6
+class_bag <- function(l) manyseries_to_wordbag(CBF[["data_train"]][CBF[["labels_train"]] == l,], w, p, a, "exact", 0.01)
+tfidf = bags_to_tfidf( list("cylinder" = class_bag(1), "bell" = class_bag(2), "funnel" = class_bag(3)) )
+
 # make up a sample time-series
 #
 sample = (CBF[["data_train"]][CBF[["labels_train"]] == 3,])[1,]
@@ -239,16 +297,16 @@ for(i in 1:length(weighted_patterns$words)){
 
 # plot the weighted patterns
 #
-library(ggplot2)
-library(scales)
 ggplot(data=data.frame(x=c(1:length(sample)), y=sample, col=rescale(specificity)),
  aes(x=x,y=y,color=col)) + geom_line(linewidth=1.2) + theme_bw() +
  ggtitle("The funnel class-characteristic pattern example") +
  scale_colour_gradientn(name = "Class specificity:  ",limits=c(0,1),
     colours=c("red","yellow","green","lightblue","darkblue"),
     breaks=c(0,0.5,1),labels=c("negative","neutral","high"),
-    guide = guide_colorbar(title.theme=element_text(size=14, angle=0),title.vjust=1,
-    barheight=0.6, barwidth=6, label.theme=element_text(size=10, angle=0))) +
+    guide = guide_colorbar(theme = theme(
+      legend.title = element_text(size=14, angle=0, vjust=1),
+      legend.text = element_text(size=10, angle=0),
+      legend.key.height = unit(0.6, "lines"), legend.key.width = unit(6, "lines")))) +
  theme(legend.position="bottom",plot.title=element_text(size=18),
     axis.title.x=element_blank(), axis.title.y=element_blank(),
     axis.text.x=element_text(size=12),axis.text.y=element_blank(),
@@ -267,6 +325,12 @@ ggplot(data=data.frame(x=c(1:length(sample)), y=sample, col=rescale(specificity)
 The weighted patterns and the cosine similarity classify unlabeled data. `cosine_sim` takes a list of two elements: the bag-of-words representation of the input time series (built with `series_to_wordbag`) and the `TF*IDF` weights table from the previous step:
 
 ```r
+# the tf*idf weights from 5.2
+data("CBF")
+w <- 60; p <- 6; a <- 6
+class_bag <- function(l) manyseries_to_wordbag(CBF[["data_train"]][CBF[["labels_train"]] == l,], w, p, a, "exact", 0.01)
+tfidf = bags_to_tfidf( list("cylinder" = class_bag(1), "bell" = class_bag(2), "funnel" = class_bag(3)) )
+
 # classify the test data
 #
 labels_predicted = rep(-1, length(CBF[["labels_test"]]))
@@ -295,10 +359,9 @@ With these parameters SAX-VSM classifies all 900 test series correctly.
 
 ## 6.0 SAX-VSM discretization parameters optimization
 
-The discretization parameters can be optimized with third-party packages: [nloptr](https://cran.r-project.org/package=nloptr) implements the DIRECT algorithm, [cvTools](https://cran.r-project.org/package=cvTools) builds the cross-validation folds, and [plyr](https://github.com/hadley/plyr) helps with the bookkeeping:
+The discretization parameters can be optimized with third-party packages: [nloptr](https://cran.r-project.org/package=nloptr) implements the DIRECT algorithm, and [cvTools](https://cran.r-project.org/package=cvTools) builds the cross-validation folds:
 
 ```r
-library(plyr)
 library(cvTools)
 library(nloptr)
 
@@ -322,7 +385,6 @@ cverror <- function(x) {
 
   # few local vars to simplify the process
   m <- length(train_labels)
-  c <- length(unique(train_labels))
   folds <- cvFolds(m, K = nfolds, type = "random")
 
   # saving the error for each folds in this array
@@ -336,10 +398,11 @@ cverror <- function(x) {
     set_train <- setdiff(1:m, set_test)
 
     # compute the TF-IDF vectors
-    bags <- alply(unique(train_labels),1,function(x){x})
-    for (j in 1:c) {
-      ll <- which(train_labels[set_train] == unique(train_labels)[j])
-      bags[[unique(train_labels)[j]]] <-
+    # (one bag per class label, named and ordered by label)
+    bags <- list()
+    for (label in sort(unique(train_labels))) {
+      ll <- which(train_labels[set_train] == label)
+      bags[[as.character(label)]] <-
         manyseries_to_wordbag( (train_data[set_train, ])[ll,], w, p, a, "exact", 0.01)
     }
     tfidf = bags_to_tfidf(bags)
@@ -368,12 +431,13 @@ cverror <- function(x) {
   }
 
   # output the mean cross-validation error as the result
-  err = mean(laply(errors,function(x){x}))
+  err = mean(unlist(errors))
   print(paste(w,p,a, " -> ", err))
   err
 }
 
 # define the data for CV
+data("CBF")
 train_data <- CBF[["data_train"]]
 train_labels <- CBF[["labels_train"]]
 nfolds = 15
@@ -418,16 +482,21 @@ Current value of controls: 65 11.66667 3.666667
 For the point (28, 31, 7) the PAA size exceeds the window size, so `cverror` returns 1 without printing a line. `S` now holds the best SAX parameters found in 10 DIRECT iterations. Use them to classify the test data:
 
 ```r
-w = round(S$par[1], digits = 0)
-p = round(S$par[2], digits = 0)
-a = round(S$par[3], digits = 0)
+# the parameters DIRECT found above: round(S$par) is 65, 12, 4
+w = 65
+p = 12
+a = 4
+
+data("CBF")
+train_data <- CBF[["data_train"]]
+train_labels <- CBF[["labels_train"]]
 
 # compute the TF-IDF vectors
 #
-bags <- alply(unique(train_labels),1,function(x){x})
-for (j in 1:length(unique(train_labels))) {
-  ll <- which(train_labels == unique(train_labels)[j])
-  bags[[unique(train_labels)[j]]] <-
+bags <- list()
+for (label in sort(unique(train_labels))) {
+  ll <- which(train_labels == label)
+  bags[[as.character(label)]] <-
     manyseries_to_wordbag( train_data[ll,], w, p, a, "exact", 0.01)
 }
 tfidf = bags_to_tfidf(bags)
@@ -485,33 +554,33 @@ The third heartbeat in this excerpt is the known anomaly from the HOT-SAX paper 
 The package has two discord discovery implementations: brute-force search (with an early-abandoning distance) and HOT-SAX. Both find the same discords; HOT-SAX needs far fewer distance computations:
 
 ```r
-> find_discords_brute_force(ecg0606, 100, 5)
-  nn_distance position distance_calls
-1    5.279080      430        4412100
-2    4.175756      318        4013901
-3    2.392998     2080        3789789
-4    2.375541       25        3388430
-5    2.064930     1198        3133355
+find_discords_brute_force(ecg0606, 100, 5)
+#   nn_distance position distance_calls
+# 1    5.279080      430        4412100
+# 2    4.175756      318        4013901
+# 3    2.392998     2080        3789789
+# 4    2.375541       25        3388430
+# 5    2.064930     1198        3133355
 
-> discords = find_discords_hotsax(ecg0606, 100, 4, 4, 0.01, 5)
-> discords
-  nn_distance position distance_calls
-1    5.279080      430          20972
-2    4.175756      318          34484
-3    2.392998     2080          43071
-4    2.375541       25          35400
-5    2.064930     1198          44274
+discords = find_discords_hotsax(ecg0606, 100, 4, 4, 0.01, 5, seed = 42)
+discords
+#   nn_distance position distance_calls
+# 1    5.279080      430          22412
+# 2    4.175756      318          28527
+# 3    2.392998     2080          34290
+# 4    2.375541       25          28379
+# 5    2.064930     1198          44096
 ```
 
-The `nn_distance` and `position` values are deterministic; the HOT-SAX `distance_calls` counts depend on its randomized search order and vary from run to run. On a desktop machine the brute-force search takes about 0.6 s and HOT-SAX about 0.08 s:
+The `nn_distance` and `position` values are deterministic. The HOT-SAX `distance_calls` counts depend on its randomized search order: without `seed` they vary from run to run, and `seed = 42` makes them repeat. The order does not depend on the C++ library, so the seeded counts are the same on Linux and macOS. On a desktop machine the brute-force search takes about 0.6 s and HOT-SAX about 0.08 s:
 
 ```r
-> system.time(find_discords_brute_force(ecg0606, 100, 5))
-   user  system elapsed 
-  0.620   0.000   0.622 
-> system.time(find_discords_hotsax(ecg0606, 100, 4, 4, 0.01, 5))
-   user  system elapsed 
-  0.083   0.000   0.084 
+system.time(find_discords_brute_force(ecg0606, 100, 5))
+#    user  system elapsed
+#   0.620   0.000   0.622
+system.time(find_discords_hotsax(ecg0606, 100, 4, 4, 0.01, 5))
+#    user  system elapsed
+#   0.083   0.000   0.084
 ```
 
 The discords are sorted by the nearest neighbor distance, so the best discord is the first one, at 430:
@@ -553,27 +622,31 @@ grammar <- str_to_repair_grammar("abc abc cba cba bac xxx abc abc cba cba bac")
 returns a list with one element per grammar rule. For example, the first rule of the grammar (the second list element):
 
 ```r
-> str(grammar[[2]])
-List of 5
- $ rule_name           : chr "R1"
- $ rule_string         : chr "R1"
- $ expanded_rule_string: chr "abc abc"
- $ rule_interval_starts: num [1:2] 6 0
- $ rule_interval_ends  : num [1:2] 7 1
+grammar <- str_to_repair_grammar("abc abc cba cba bac xxx abc abc cba cba bac")
+str(grammar[[2]])
+# List of 5
+#  $ rule_name           : chr "R1"
+#  $ rule_string         : chr "abc abc"
+#  $ expanded_rule_string: chr "abc abc"
+#  $ rule_interval_starts: num [1:2] 0 6
+#  $ rule_interval_ends  : num [1:2] 1 7
 ```
 
-RePair is lossless: decompressing R0 reproduces the input, and R0 has no repeated digram. When several digrams tie for the most frequent, the order in which they are replaced is an implementation detail (the C++ port follows `unordered_map` iteration order, saxpy follows Python dict insertion order, Java uses a priority queue). On inputs with many ties the rule numbering, and even the rule count, can differ between the R, Python, and Java implementations, so treat `rule_name` as local to one implementation.
+RePair is lossless: decompressing R0 reproduces the input, and R0 has no repeated digram. The occurrences of a digram are replaced left to right, as in Java GI, so in a run such as `a a a` the first pair becomes the rule. When several digrams tie for the most frequent, the one whose leftmost occurrence comes first is replaced first; saxpy 2.2.0 does the same, and on the same input the two build the same grammar. Java GI 2.1.1 (jmotif-gi, the release GrammarViz uses) breaks such ties in hash-table order, so on inputs with ties its rule numbering, and even its rule count, can differ from R's and saxpy's; treat `rule_name` as local to one implementation.
 
 ## 8.0 Rule density curve
 
 SAX makes string algorithms available for pattern mining in time series. In [8] we showed that grammatical compression (i.e., algorithmic complexity) helps to find recurrent and anomalous patterns.
 
-`jmotif` uses the RePair [7] grammar to build the rule density curve, which gives a fast approximate anomaly discovery. This example uses the same ECG0606 dataset:
+`jmotif` uses the RePair [7] grammar to build the rule density curve, which gives a fast approximate anomaly discovery. This example plots the same ECG0606 dataset and builds the rule density curve from its RePair grammar:
 
 ```r
+library(ggplot2)
+library(gridExtra)
+
 ecg <- ecg0606
 
-require(ggplot2)
+# plot the data
 df=data.frame(time=c(1:length(ecg)),value=ecg)
 p1 <- ggplot(df, aes(time, value)) + geom_line(lwd=1.1,color="blue1") + theme_classic() +
   ggtitle("Dataset ECG qtdb 0606 [701-3000]") +
@@ -581,11 +654,7 @@ p1 <- ggplot(df, aes(time, value)) + geom_line(lwd=1.1,color="blue1") + theme_cl
     axis.title.x = element_blank(),axis.title.y=element_blank(),
     axis.ticks.y=element_blank(),axis.text.y=element_blank())
 p1
-```
 
-and builds the rule density curve from the RePair grammar:
-
-```r
 # discretization parameters
 w=100
 p=8
@@ -603,21 +672,22 @@ ecg_grammar <- str_to_repair_grammar(ecg_str)
 # initialize the density curve
 density_curve = rep(0,length(ecg))
 
-# account for all the rule intervals
+# account for all the rule intervals; the interval starts and ends are 0-based
+# word positions, and a word covers w points
 for(i in 2:length(ecg_grammar)){
     rule = ecg_grammar[[i]]
     for(j in 1:length(rule$rule_interval_starts)){
         xs = rule$rule_interval_starts[j]
         xe = rule$rule_interval_ends[j] + w
-        density_curve[xs:xe] <- density_curve[xs:xe] + 1;
+        density_curve[(xs+1):xe] <- density_curve[(xs+1):xe] + 1;
     }
 }
 
 # see global minimas
 which(density_curve==min(density_curve))
 # [1]  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25
-# [26] 26 27 28 29 30
-min_values = data.frame(x=c(1:30),y=rep(0,30))
+# [26] 26 27 28 29 30 31
+min_values = data.frame(x=c(1:31),y=rep(0,31))
 
 # plot the curve
 density_df=data.frame(time=c(1:length(density_curve)),value=density_curve)
@@ -632,7 +702,6 @@ p2 <- ggplot(density_df, aes(x=time,y=value)) +
     geom_line(data=min_values,aes(x,y),lwd=2,col="red")
 p2
 
-library(gridExtra)
 grid.arrange(p1, p2, ncol=1)
 ```
 
@@ -644,54 +713,62 @@ RRA (Rare Rule Anomaly) [8] extends HOT-SAX with grammatical compression (i.e., 
 
 A grammar rule consists of terminal and non-terminal tokens, so the subsequences that correspond to rules vary in length. The grammatical inference algorithm compresses digrams (pairs of sliding-window subsequences), so RRA usually gets far fewer input subsequences than HOT-SAX. This reduces the number of distance calls in the outer and inner loops of the search.
 
-RRA also orders the outer loop differently: instead of ordering subsequences by their occurrence frequency, it orders the rule subsequences by the "rule coverage" value described above, which reflects how compressible a subsequence is. Incompressible subsequences are the likely anomalies.
+RRA also orders the outer loop differently: it visits the rule subsequences in order of their rule's frequency, the number of times the rule occurs in the grammar, least frequent first. A rule that occurs rarely marks a pattern that compresses poorly, the likely anomaly. The exclusion zone of a subsequence from `start` to `end` runs from `max(0, start - length)` up to `end`, which it does not include. A rule subsequence is a candidate only if a subsequence of its own length starts outside its zone; without one its nearest neighbor would have another length, and its distance would come from resampling alone. A run of points that no rule covers (a zero-coverage run) is a candidate if it is at least `max(2, paa_size)` points long; the same-length condition does not apply to it. Every subsequence remains a neighbor of the candidates.
 
 ```r
-> discords <- find_discords_rra(ecg0606, 100, 4, 4, "none", 0.01, 4)
-> discords
-  rule_id start  end length nn_distance distance_calls
-1     105   430  531    101  0.05423568          14411
-2      17   316  417    101  0.03549883          17435
-3      57  2077 2180    103  0.02896676          23088
-4      16    14  117    103  0.02298583          26889
+discords <- find_discords_rra(ecg0606, 100, 4, 4, "none", 0.01, 4)
+discords
+#   rule_id start  end length nn_distance distance_calls
+# 1      96   431  532    101  0.05273715          14204
+# 2      31   318  419    101  0.03580604          21896
+# 3      21    18  119    101  0.02553050          29711
+# 4       9  1197 1298    101  0.02336558          30861
 ```
 
-RRA compares **z-normalized** subsequences (it keys on shape, like HOT-SAX and the GrammarViz RRA), so on `ecg0606` it reports the same primary anomaly region (position 430) as HOT-SAX and the saxpy and Java implementations. Its `nn_distance` is the Euclidean distance divided by the subsequence length, so its scale differs from the HOT-SAX distance. The value is also an approximation that depends on the search order: the rule-coverage-ordered search stops early once it finds a close enough neighbor, so the distance (not the discord position) can differ by a few percent between implementations whose visit orders differ.
+RRA compares **z-normalized** subsequences (it keys on shape, like HOT-SAX and the GrammarViz RRA), so on `ecg0606` it reports the same primary anomaly region as HOT-SAX (whose discord starts at 430) and the saxpy and Java implementations: its top discord spans 431-532. Its `nn_distance` is the Euclidean distance divided by the subsequence length, so its scale differs from the HOT-SAX distance.
+
+The search is exact over its candidates: the discords and their `nn_distance` equal those of an exhaustive search over the same candidates, and do not depend on the visit order (`seed`) or on `span_cache_mb`; only `distance_calls` does. Up to 1.3.3 the search could miss the nearest neighbor and overstate `nn_distance`. Results differ between implementations through their candidates: GrammarViz builds its grammar with Java GI 2.1.1, whose RePair breaks ties between equally frequent digrams in another order, so its rules, and with them its discords and distances, can differ from R's.
 
 **Memory vs speed.** The search compares the same grammar spans many times, so it caches each z-normalized span for the whole search. `span_cache_mb` caps the cache (default 256 MiB). The cap is a ceiling, not an allocation: the cache grows only to what the search needs, about 2 KiB per series point. When the cap is reached, new spans are computed on every call. `0` disables the cache and `Inf` removes the cap. The results are identical for every setting; only time and memory change. On `dutch_power_demand` (n = 35,040):
 
+<!-- span-budget:start -->
 | `span_cache_mb` | search time |
 |---|---:|
-| 0 (off) | 4.6 s |
-| 16 | 4.5 s |
-| 32 | 3.8 s |
-| 64 | 2.1 s |
-| 256 (default) | 2.0 s |
+| 0 (off) | 4.9 s |
+| 16 | 4.4 s |
+| 32 | 3.7 s |
+| 64 | 2.0 s |
+| 256 (default) | 1.9 s |
+
+_Generated 2026-12-04 14:38 UTC by `Rscript tools/span_budget.R --data <dutch_power_demand.txt> --update-readme` (jmotif 1.3.3 (d946aab), R version 4.6.2 (2026-10-29), AMD Ryzen 9 5950X 16-Core Processor; best of 5)._
+<!-- span-budget:end -->
 
 On very long series the cache gains less: on a 537k-point ECG an uncapped cache raised peak memory from 588 MiB to 1.9 GiB for a 3.5% speedup. The default cap keeps memory bounded there.
 
 ## Cross-implementation alignment
 
-The R/C++ code, [saxpy](https://github.com/seninp/saxpy), and the Java [SAX](https://github.com/jMotif/SAX) library share these conventions, so z-normalization, PAA, SAX, HOT-SAX, and brute-force discord search agree to floating-point precision:
+The R/C++ code, [saxpy](https://github.com/seninp/saxpy) 2.2.0 and the Java [SAX](https://github.com/jMotif/SAX) library (jmotif-sax) 2.1.0 share these conventions, so z-normalization, PAA, SAX, HOT-SAX, and brute-force discord search agree to floating-point precision:
 
   * z-normalization divides by the **population** standard deviation (`n`), the Matrix Profile / MASS convention, so each window has variance 1, as SAX's equiprobable breakpoints assume;
   * PAA uses fractional segment boundaries;
   * a value exactly on a breakpoint maps to the symbol **above** the cut;
-  * HOT-SAX, brute force, and RRA compare z-normalized subsequences; HOT-SAX and brute force break distance ties by the lowest index, so their results do not depend on the search order.
+  * HOT-SAX, brute force, and RRA compare z-normalized subsequences; HOT-SAX and brute force break distance ties by the lowest index, so their results do not depend on the search order;
+  * a discord whose nearest-neighbor distance is below `1e-9` is round-off between copies of one pattern, so HOT-SAX, brute force, and RRA do not report it and stop the search there;
+  * `NaN` and `NA` are imputed by linear interpolation before any other work (`interpolate_nan()`), with the same arithmetic, so the imputed values agree bit for bit.
 
-RRA agrees with the other implementations on the discord region but not always on the exact distance (see [9.0](#90-rare-rule-anomaly-algorithm)). SAX-VSM uses `log(1 + tf)` term frequency and natural-log IDF, `log(N / df)`, in R, saxpy, and the Java `sax-vsm_classic`; all three classify 900 of 900 Cylinder-Bell-Funnel test series correctly at w=60, p=8, a=6 (`"exact"` numerosity reduction). RePair rule numbering can differ between implementations (see [7.1](#71-grammatical-inference-with-repair)).
+RRA agrees with the other implementations on the discord region but not always on the exact distance (see [9.0](#90-rare-rule-anomaly-algorithm)). SAX-VSM uses `log(1 + tf)` term frequency and natural-log IDF, `log(N / df)`, in R, saxpy, and the Java `sax-vsm_classic`; all three classify 900 of 900 Cylinder-Bell-Funnel test series correctly at w=60, p=8, a=6 (`"exact"` numerosity reduction). RePair rule numbering, and on inputs with ties the rules themselves, can differ between implementations (see [7.1](#71-grammatical-inference-with-repair)), and RRA's candidates with them.
 
-Release 1.3.0 introduced these conventions and changed several outputs relative to 1.2.x, so SAX words and discord positions near a breakpoint may differ from earlier releases; see [NEWS.md](NEWS.md). The shared test cases live in [jmotif-conformance](https://github.com/jMotif/jmotif-conformance).
+Release 1.3.0 introduced the population standard deviation, the breakpoint rule and the z-normalized HOT-SAX and brute-force search, and fixed the last segment of the fractional PAA; 1.4.0 added the 1e-9 tolerance and the imputation. Both releases changed some outputs, so SAX words and discord positions can differ from earlier releases; see [NEWS.md](NEWS.md). The shared test cases live in [jmotif-conformance](https://github.com/jMotif/jmotif-conformance).
 
 ## What's new
 
-**1.3.3** (latest release):
+**1.4.0**:
 
-* HOT-SAX and brute-force discord search consider the last window (start `n - w`), which was skipped both as a candidate and as a nearest neighbor. Results match saxpy's exact brute force on 300 random-walk cases. The `ecg0606` discords in [7.0](#70-hot-sax-algorithm-for-time-series-discord-discovery) are unchanged.
-* `find_discords_rra()` caches z-normalized grammar spans for the whole search: 1.5–3.4× faster, with identical results. The new `span_cache_mb` argument caps the cache's memory (see [9.0](#90-rare-rule-anomaly-algorithm)).
-* README examples use the current API and show real output.
+* `NaN` imputation, the SAX breakpoints and the 1e-9 discord tolerance follow jmotif-sax 2.1.0 and saxpy 2.2.0, and flat windows z-normalize to zeros, as in jmotif-sax. RePair grammars and RRA results change; RRA reports a rule interval only if an interval of its length starts outside its exclusion zone.
+* Invalid arguments are errors that name the argument, and the discord searches warn when they find no discord.
+* Rcpp moves from Depends to Imports.
 
-The full release history is in [NEWS.md](NEWS.md).
+The full release history is in [NEWS.md](NEWS.md). The audit evidence behind 1.4.0, with numbers and reproductions, is in [notes/audit-2026-12.md](https://github.com/jMotif/jmotif-R/blob/master/notes/audit-2026-12.md).
 
 ## References
 

@@ -9,9 +9,14 @@ znorm(ts, threshold = 0.01)
 \arguments{
 \item{ts}{the input time series.}
 
-\item{threshold}{the z-normalization threshold value, if the input time series' standard
-deviation will be found less than this value, the procedure will not be applied,
-so the "under-threshold-noise" would not get amplified.}
+\item{threshold}{the z-normalization threshold. When the population standard deviation of
+the series is below this value, or is not a number (the series holds \code{NaN},
+\code{NA} or an infinite value), the result is a vector of zeros, so noise below the
+threshold is not amplified. SAX then maps every point to one letter: the middle one for an
+odd alphabet, the one above the middle breakpoint for an even one. jmotif-sax 2.1.0 (Java)
+does the same. The threshold must be a finite number > 0: 0, a negative value,
+\code{Inf}, \code{NaN} or \code{NA} is an error. Unlike the SAX and discord functions,
+\code{znorm} does not impute \code{NaN} and \code{NA}; see \code{\link{interpolate_nan}}.}
 }
 \description{
 Z-normalizes a time series by subtracting its mean and dividing by the standard deviation.

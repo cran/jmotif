@@ -3,11 +3,16 @@
 //' Converts a single time series into a bag of words.
 //'
 //' @param ts the timeseries.
+//' An infinite value is an error; \code{NaN} and \code{NA} are imputed first; see
+//' \code{\link{interpolate_nan}}.
 //' @param w_size the sliding window size.
 //' @param paa_size the PAA size.
 //' @param a_size the alphabet size.
-//' @param nr_strategy the NR strategy.
-//' @param n_threshold the normalization threshold.
+//' @param nr_strategy the numerosity reduction strategy: "none", "exact" or "mindist", in
+//' lower case. Any other value is an error.
+//' @param n_threshold the z-normalization threshold, a finite number > 0; see
+//' \code{\link{znorm}}. 0, a negative value, \code{Inf}, \code{NaN} or \code{NA} is an
+//' error.
 //' @useDynLib jmotif
 //' @export
 //' @references Senin Pavel and Malinchik Sergey,
@@ -24,8 +29,12 @@ Rcpp::DataFrame series_to_wordbag(
     NumericVector ts, int w_size, int paa_size, int a_size,
     CharacterVector nr_strategy, double n_threshold) {
 
+  _check_window_sax(ts.length(), w_size, paa_size, a_size);
+  _check_threshold(n_threshold, "n_threshold");
+  _check_nr_strategy(nr_strategy);
+
   std::unordered_map<int, std::string> sax_map = _sax_via_window(
-    Rcpp::as<std::vector<double>>(ts), w_size, paa_size, a_size,
+    _interpolate_nan(Rcpp::as<std::vector<double>>(ts), "'ts'"), w_size, paa_size, a_size,
     Rcpp::as<std::string>(nr_strategy), n_threshold);
 
   // Rcout << "sax done" << "\n";
@@ -57,12 +66,16 @@ Rcpp::DataFrame series_to_wordbag(
 
 //' Converts a set of time-series into a single bag of words.
 //'
-//' @param data the timeseries data, row-wise.
+//' @param data the timeseries data, row-wise. An infinite value is an error; \code{NaN} and
+//' \code{NA} in each row are imputed first; see \code{\link{interpolate_nan}}.
 //' @param w_size the sliding window size.
 //' @param paa_size the PAA size.
 //' @param a_size the alphabet size.
-//' @param nr_strategy the NR strategy.
-//' @param n_threshold the normalization threshold.
+//' @param nr_strategy the numerosity reduction strategy: "none", "exact" or "mindist", in
+//' lower case. Any other value is an error.
+//' @param n_threshold the z-normalization threshold, a finite number > 0; see
+//' \code{\link{znorm}}. 0, a negative value, \code{Inf}, \code{NaN} or \code{NA} is an
+//' error.
 //' @useDynLib jmotif
 //' @export
 //' @references Senin Pavel and Malinchik Sergey,
@@ -79,14 +92,21 @@ Rcpp::DataFrame manyseries_to_wordbag(
     NumericMatrix data, int w_size, int paa_size, int a_size,
     CharacterVector nr_strategy, double n_threshold) {
 
+  // every row has ncol points
+  _check_window_sax(data.ncol(), w_size, paa_size, a_size);
+  _check_threshold(n_threshold, "n_threshold");
+  _check_nr_strategy(nr_strategy);
+
   std::map<std::string, int> word_bag; // the result
 
   for(int s=0; s<data.nrow(); s++){
 
     NumericVector ts = data.row(s);
 
+    std::string label = "row " + std::to_string(s + 1) + " of 'data'";
     std::unordered_map<int, std::string> sax_map = _sax_via_window(
-      Rcpp::as<std::vector<double>>(ts), w_size, paa_size, a_size,
+      _interpolate_nan(Rcpp::as<std::vector<double>>(ts), label, " in " + label), w_size,
+      paa_size, a_size,
       Rcpp::as<std::string>(nr_strategy), n_threshold);
 
     for(std::unordered_map<int, std::string>::iterator it = sax_map.begin();
@@ -115,7 +135,9 @@ Rcpp::DataFrame manyseries_to_wordbag(
 
 //' Computes a TF-IDF weight vectors for a set of word bags.
 //'
-//' @param data the list containing the input word bags.
+//' @param data the list containing the input word bags, one per class, each named by its
+//' class. Two bags with the same name are an error, and so is a count that is negative or
+//' not a whole number.
 //' @useDynLib jmotif
 //' @export
 //' @references Senin Pavel and Malinchik Sergey,
@@ -142,6 +164,13 @@ Rcpp::DataFrame bags_to_tfidf(Rcpp::List data) {
   // the classes labels
   std::vector<std::string> class_names =
     Rcpp::as< std::vector<std::string> > (data.names());
+  // a second bag with the same name was read as the first one
+  std::set<std::string> seen;
+  for (unsigned i = 0; i < class_names.size(); i++) {
+    if (!seen.insert(class_names[i]).second) {
+      stop("'data' holds two bags named \"" + class_names[i] + "\"; bag names must differ");
+    }
+  }
 
   // iterate over the list elements building the global word entry count matrix
   //
@@ -152,9 +181,19 @@ Rcpp::DataFrame bags_to_tfidf(Rcpp::List data) {
     std::string current_class_name = class_names[i];
     Rcpp::DataFrame df = (Rcpp::DataFrame) data[current_class_name];
 
-    // its words and counts
+    // its words and counts; a count that is not a whole number used to be truncated, and a
+    // negative one was added in
     std::vector<std::string> bag_words = Rcpp::as< std::vector<std::string> > (df["words"]);
-    std::vector<int> bag_counts = Rcpp::as< std::vector<int> > (df["counts"]);
+    std::vector<double> raw_counts = Rcpp::as< std::vector<double> > (df["counts"]);
+    std::vector<int> bag_counts(raw_counts.size());
+    for (unsigned j = 0; j < raw_counts.size(); j++) {
+      double c = raw_counts[j];
+      if (!(std::isfinite(c) && c == std::floor(c) && c >= 0 && c <= INT_MAX)) {
+        stop("the counts in bag \"" + current_class_name + "\" must be whole numbers >= 0, got " +
+             _format_double(c));
+      }
+      bag_counts[j] = (int) c;
+    }
 
     // iterate over words
     for(unsigned j=0; j<bag_words.size(); j++) {
@@ -353,9 +392,13 @@ Rcpp::DataFrame cosine_sim(Rcpp::List data) {
     for(int j=0;j<wordbag_counts.size();j++){
       double a = (double) wordbag_counts[j];
       double b = tfidf_values[j];
-      sum_a_dot_b = sum_a_dot_b + a * b;
-      norm_a_squared = norm_a_squared + a * a;
-      norm_b_squared = norm_b_squared + b * b;
+      // Products in their own statements, so clang does not fuse them into an FMA (see jmotif.h).
+      double ab = a * b;
+      double aa = a * a;
+      double bb = b * b;
+      sum_a_dot_b = sum_a_dot_b + ab;
+      norm_a_squared = norm_a_squared + aa;
+      norm_b_squared = norm_b_squared + bb;
     }
     double norm_a = sqrt(norm_a_squared);
     double norm_b = sqrt(norm_b_squared);
